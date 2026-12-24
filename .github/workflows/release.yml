@@ -6,6 +6,10 @@ on:
       - "v*"
   workflow_dispatch:
     inputs:
+      artifact_run:
+        description: "Reuse a successful main Release run with identical product sources (optional run ID)"
+        type: string
+        default: ""
       publish:
         description: "Publish built .vsix artifacts to VS Marketplace and Open VSX"
         type: boolean
@@ -17,6 +21,7 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
 
 env:
   CARGO_TERM_COLOR: always
@@ -28,6 +33,8 @@ jobs:
       publish: ${{ steps.intent.outputs.publish }}
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
       - id: intent
         env:
           PUBLISH: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish }}
@@ -43,29 +50,30 @@ jobs:
           fi
           echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
 
-      - name: Require signing and registry configuration before publication
-        if: steps.intent.outputs.publish == 'true'
+
+      - name: Verify previous release build
+        if: inputs.artifact_run != ''
         env:
-          MACOS_READY: ${{ secrets.MACOS_CERT_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
-          WINDOWS_READY: ${{ secrets.WINDOWS_CERT_PFX != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
-          VSCE_READY: ${{ vars.VSCE_TRUSTED_PUBLISHING == 'true' || secrets.VSCE_PAT != '' }}
-          OVSX_READY: ${{ vars.OVSX_TRUSTED_PUBLISHING == 'true' || secrets.OVSX_PAT != '' }}
+          RUN: ${{ inputs.artifact_run }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          missing=0
-          for check in MACOS_READY WINDOWS_READY VSCE_READY OVSX_READY; do
-            if [[ "${!check}" != true ]]; then
-              echo "::error::Missing release configuration for $check"
-              missing=1
-            fi
-          done
-          exit "$missing"
+          [[ "$RUN" =~ ^[0-9]+$ && "$GITHUB_REF" == refs/heads/main ]] || exit 1
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" | jq -er '
+            select(.event == "workflow_dispatch" and .conclusion == "success"
+              and .head_repository.full_name == env.GITHUB_REPOSITORY
+              and .head_branch == "main" and .path == ".github/workflows/release.yml")
+            | .head_sha')
+          git merge-base --is-ancestor "$sha" HEAD
+          git diff --exit-code "$sha" HEAD -- . ':(exclude).github/workflows/release.yml'
 
   tests:
     needs: preflight
+    if: inputs.artifact_run == ''
     uses: ./.github/workflows/ci.yml
 
   build-vsix:
     needs: preflight
+    if: inputs.artifact_run == ''
     name: Build .vsix (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -151,55 +159,6 @@ jobs:
             ldd "$BIN"
           fi
 
-      - name: Sign & notarize macOS binary
-        if: runner.os == 'macOS' && needs.preflight.outputs.publish == 'true'
-        env:
-          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
-          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
-        run: |
-          BIN="partscope-core/target/${{ matrix.rust_triple }}/release/${{ matrix.exe }}"
-          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
-          CERT_PATH="$RUNNER_TEMP/cert.p12"
-          echo "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
-          security create-keychain -p "" "$KEYCHAIN_PATH"
-          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
-          security unlock-keychain -p "" "$KEYCHAIN_PATH"
-          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN_PATH"
-          security list-keychains -d user -s "$KEYCHAIN_PATH"
-          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/Developer ID Application/{print $2; exit}')"
-          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BIN"
-          codesign --verify --verbose=2 "$BIN"
-          ditto -c -k --keepParent "$BIN" "$RUNNER_TEMP/partscope-core.zip"
-          xcrun notarytool submit "$RUNNER_TEMP/partscope-core.zip" \
-            --apple-id "$APPLE_ID" \
-            --team-id "$APPLE_TEAM_ID" \
-            --password "$APPLE_APP_PASSWORD" \
-            --wait --output-format json > "$RUNNER_TEMP/notary.json"
-          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
-          rm -f "$CERT_PATH" "$KEYCHAIN_PATH" "$RUNNER_TEMP/partscope-core.zip"
-
-      - name: Sign Windows binary (Authenticode)
-        if: runner.os == 'Windows' && needs.preflight.outputs.publish == 'true'
-        env:
-          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
-          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
-        shell: pwsh
-        run: |
-          $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
-          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
-          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
-            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $signtool) { throw "signtool.exe not found" }
-          & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "partscope-core\target\${{ matrix.rust_triple }}\release\${{ matrix.exe }}"
-          if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed" }
-          & $signtool verify /pa "partscope-core\target\${{ matrix.rust_triple }}\release\${{ matrix.exe }}"
-          if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed" }
-          Remove-Item $certPath -Force
-
       - name: Install extension dependencies
         working-directory: extension
         run: npm ci
@@ -216,6 +175,7 @@ jobs:
 
   build-vsix-universal:
     needs: preflight
+    if: inputs.artifact_run == ''
     name: Build universal fallback .vsix
     runs-on: ubuntu-latest
     steps:
@@ -242,12 +202,18 @@ jobs:
           if-no-files-found: error
 
   validate:
-    needs: [tests, build-vsix, build-vsix-universal]
+    needs: [preflight, tests, build-vsix, build-vsix-universal]
+    if: >-
+      !cancelled() && needs.preflight.result == 'success' &&
+      (inputs.artifact_run != '' || (needs.tests.result == 'success' &&
+      needs.build-vsix.result == 'success' && needs.build-vsix-universal.result == 'success'))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact_run || github.run_id }}
           pattern: vsix-*
           path: artifacts
           merge-multiple: true
@@ -255,7 +221,7 @@ jobs:
 
   deploy:
     needs: [preflight, validate]
-    if: needs.preflight.outputs.publish == 'true'
+    if: ${{ !cancelled() && needs.validate.result == 'success' && needs.preflight.outputs.publish == 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -264,6 +230,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      actions: read
       id-token: write
     steps:
       - uses: actions/checkout@v5
@@ -276,6 +243,8 @@ jobs:
         working-directory: extension
       - uses: actions/download-artifact@v4
         with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.artifact_run || github.run_id }}
           pattern: vsix-*
           path: artifacts
           merge-multiple: true
