@@ -150,7 +150,7 @@ impl FrameReader {
     }
 
     pub fn next_packet<R: Read>(&mut self, r: &mut R) -> Result<Option<RawPacket>> {
-        // Step 1: read full 10-byte header incrementally.
+        // Phase 1: read full 10-byte header incrementally.
         while self.pending.is_none() {
             match r.read(&mut self.header[self.header_pos..]) {
                 Ok(0) => {
@@ -207,7 +207,7 @@ impl FrameReader {
             }
         }
 
-        // Step 2: read full payload incrementally.
+        // Phase 2: read full payload incrementally.
         let (len, msg_type, flags, request_id) = self.pending.unwrap();
         while self.payload_pos < len {
             match r.read(&mut self.payload[self.payload_pos..len]) {
@@ -316,7 +316,16 @@ fn default_linear_tol() -> f64 { 0.1 }
 fn default_angular_tol() -> f64 { 0.35 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PartProperties {
+    pub area_mm2: f64,
+    pub volume_mm3: Option<f64>,
+    pub center_mm: Option<[f64; 3]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SceneNodeMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub properties: Option<PartProperties>,
     pub node_id: u32,
     pub parent_id: Option<u32>,
     #[serde(default)]
@@ -733,7 +742,7 @@ mod tests {
     }
 
     #[test]
-    fn roundtrip_multifile_and_node_state_messages() {
+    fn roundtrip_phase2a_messages_and_backwards_compat() {
         let mut buf = Vec::new();
         let add = AddFileRequest {
             scene_id: 3,
@@ -753,6 +762,7 @@ mod tests {
             scene_id: 3,
             file_id: 2,
             added_nodes: vec![SceneNodeMeta {
+                properties: None,
                 node_id: 5,
                 parent_id: None,
                 file_id: 2,
@@ -799,7 +809,7 @@ mod tests {
         assert_eq!(MsgType::try_from(p4.msg_type).unwrap(), MsgType::SetRenderState);
         assert_eq!(serde_json::from_slice::<SetRenderStateRequest>(&p4.payload).unwrap(), state);
 
-        // Minimal SetRenderState JSON without optional node-visibility fields must deserialize cleanly.
+        // Legacy Phase 1 SetRenderState JSON without Phase 2a fields must deserialize cleanly.
         let legacy_json = br#"{"viewport_id":1,"mode":"shaded","show_grid":false,"interactive_scale":0.5}"#;
         let legacy: SetRenderStateRequest = serde_json::from_slice(legacy_json).unwrap();
         assert!(legacy.show_construction);

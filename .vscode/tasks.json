@@ -1,0 +1,37 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "partscope: build extension",
+      "type": "shell",
+      "command": "npm run build",
+      "options": {
+        "cwd": "${workspaceFolder}/extension"
+      },
+      "group": "build",
+      "problemMatcher": []
+    },
+    {
+      "label": "partscope: build sidecar (release)",
+      "type": "shell",
+      "command": "cargo build --release -p partscope-server --bin partscope-core",
+      "options": {
+        "cwd": "${workspaceFolder}/partscope-core"
+      },
+      "group": "build",
+      "problemMatcher": "$rustc"
+    },
+    {
+      "label": "partscope: build all",
+      "dependsOrder": "parallel",
+      "dependsOn": [
+        "partscope: build extension",
+        "partscope: build sidecar (release)"
+      ],
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      }
+    }
+  ]
+}

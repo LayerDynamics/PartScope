@@ -119,7 +119,15 @@ pub enum SurfaceInfo {
 }
 
 #[derive(Debug, Clone)]
+pub struct SolidMass {
+    pub volume_mm3: f64,
+    pub center_mm: [f64; 3],
+}
+
+#[derive(Debug, Clone)]
 pub struct ScenePart {
+    /// Uniform-density properties. Sheets, wires and unverified meshes have no solid volume.
+    pub solid_mass: Option<SolidMass>,
     pub name: String,
     pub color: Option<[u8; 4]>,
     pub is_construction: bool,

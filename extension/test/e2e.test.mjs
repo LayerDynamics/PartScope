@@ -151,7 +151,7 @@ test('validateWebviewMessage sanitizes dimensions, rejects null/malformed messag
     frame_seq: 12,
   });
 
-  // Multi-file & node-visibility messages
+  // Phase 2a messages
   assert.deepEqual(validateWebviewMessage({ type: 'add_file' }), { type: 'add_file' });
   assert.deepEqual(validateWebviewMessage({ type: 'remove_file', file_id: 2 }), {
     type: 'remove_file',
@@ -468,7 +468,7 @@ test('live Node <-> Rust partscope-core E2E covers render, resize, render state,
     const badSnap = await nextOfTypes([MsgType.Ack, MsgType.Error]);
     assert.equal(badSnap.msgType, MsgType.Error);
 
-    // 6. Multi-file AddFile -> SetRenderState (hide/opacity/isolate) -> RemoveFile
+    // 6. Phase 2a: AddFile -> SetRenderState (hide/opacity/isolate) -> RemoveFile
     const asmPath = path.join(repoRoot, 'test-corpus', 'step', 'multi_part_colored_assembly.step');
     assert.equal(fs.existsSync(asmPath), true, `missing assembly fixture at ${asmPath}`);
     socket.write(encodeJson(MsgType.AddFile, 20, { scene_id: opened.scene_id, path: asmPath, linear_deflection: 0.2, angular_deflection: 0.4 }));
@@ -554,4 +554,39 @@ test('live Node <-> Rust partscope-core E2E covers render, resize, render state,
     }
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test('assembly properties convert lengths, areas and volumes independently and preserve unavailable volume', async () => {
+  const { build } = await import('esbuild');
+  const result = await build({
+    entryPoints: ['webview/ui.ts'], write: false, bundle: true, format: 'esm',
+  });
+  const { formatProperties } = await import('data:text/javascript;base64,' +
+    Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  const part = { area_mm2: 22 * 25.4 ** 2, volume_mm3: 6 * 25.4 ** 3, center_mm: [12.7, 25.4, 38.1] };
+  assert.deepEqual(formatProperties(part, 'inch'), [
+    'Surface ≈ 22 in²', 'Volume ≈ 6 in³', 'Center of mass ≈ (0.5, 1, 1.5) in',
+  ]);
+  assert.deepEqual(formatProperties({ area_mm2: 1200, volume_mm3: null, center_mm: null }, 'mm'),
+    ['Surface ≈ 1200 mm²', 'Solid volume unavailable']);
+});
+
+test('Explorer routes all supported formats directly to one default PartScope editor', () => {
+  const editors = JSON.parse(fs.readFileSync('package.json')).contributes.customEditors;
+  for (const ext of 'step stp iges igs brep brp stl obj ply glb gltf 3mf'.split(' ')) {
+    for (const suffix of [ext, ext.toUpperCase()]) {
+      assert.equal(editors.filter(e => e.priority === 'default' && e.selector.some(s =>
+        new RegExp('^' + s.filenamePattern.slice(2) + '$').test(suffix))).length, 1, suffix);
+    }
+  }
+});
+
+test('reload maps duplicate parts within reattached files after ID compaction', async () => {
+  const { build } = await import('esbuild');
+  const result = await build({entryPoints:['src/remap.ts'],write:false,bundle:true,format:'esm'});
+  const { remapNodes } = await import('data:text/javascript;base64,' +
+    Buffer.from(result.outputFiles[0].contents).toString('base64'));
+  const part = (file_id,node_id) => ({file_id,node_id,name:'Pin',parent_id:1,is_construction:false});
+  assert.deepEqual([...remapNodes([part(2,4),part(3,6),part(3,7)], [part(2,4),part(2,5)],
+    new Map([[3,2]]))], [[6,4],[7,5]]);
 });

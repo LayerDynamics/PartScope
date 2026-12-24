@@ -597,7 +597,9 @@ mod unix_e2e {
         }
         let updated = updated.expect("SceneUpdated");
         assert_eq!(updated.file_id, 2);
-        assert!(!updated.added_nodes.is_empty());
+        let props = updated.added_nodes[0].properties.as_ref().unwrap();
+        assert!((props.center_mm.unwrap()[0] - 110.0).abs() < 0.1, "{props:?}");
+        assert!(props.volume_mm3.unwrap() > 0.0 && props.area_mm2 > 0.0);
         assert!(updated.total_triangle_count > opened.triangle_count);
 
         let (f1_meta, f1_bytes) = {

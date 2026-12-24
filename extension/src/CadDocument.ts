@@ -78,7 +78,7 @@ async function confirmLargeDownload(totalBytes: number, maxMB: number): Promise<
 /**
  * Resolves a local `file:` URI directly, or stages a remote URI (Remote-SSH / Dev Container)
  * into the bounded local LRU cache with path confinement and `maxRemoteFileMB` guards.
- * Shared by `CadDocument` and multi-file `AddFile`.
+ * Shared by `CadDocument` and Phase 2a `AddFile`.
  */
 export async function stageUriToLocalPath(
   uri: vscode.Uri,

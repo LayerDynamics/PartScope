@@ -88,6 +88,7 @@ impl UnifiedKernel {
                     name: part_name,
                     color: None,
                     is_construction: false,
+                    solid_mass: None,
                     mesh: mesh.clone(),
                 }];
                 Ok(LoadSummary {

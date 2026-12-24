@@ -1,3 +1,4 @@
+import { remapNodes } from './remap';
 import * as crypto from 'crypto';
 import * as os from 'os';
 import * as path from 'path';
@@ -147,10 +148,13 @@ export class CadEditorProvider
             }
             if (
               e.affectsConfiguration('partScope.showGrid') ||
-              e.affectsConfiguration('partScope.upAxis')
+              e.affectsConfiguration('partScope.upAxis') ||
+              e.affectsConfiguration('partScope.units')
             ) {
               av.webview.postMessage({
                 type: 'ui_state',
+                units: cfg.units,
+                badge: av.lastBadge,
                 show_grid: av.showGrid,
                 up_axis: av.upAxis,
               });
@@ -748,6 +752,8 @@ export class CadEditorProvider
       av.sceneId = opened.scene_id;
       av.viewportId = vpId;
       av.serverEpoch = epoch;
+      const previousNodes = av.allNodes;
+      const fileMap = new Map<number, number>([[1, 1]]);
       av.allNodes = opened.nodes ?? [];
 
       const badge = hello.is_software
@@ -812,28 +818,25 @@ export class CadEditorProvider
           if (isStale()) {
             break;
           }
+          const count = av.attachedFiles.length;
           await this.attachUriToViewport(av, f.uri, gen);
+          const added = av.attachedFiles[count];
+          if (added) fileMap.set(f.fileId, added.fileId);
         }
       }
 
-      // Prune stale node IDs if a reload or restart changed the scene graph.
-      if (!isStale()) {
-        const validIds = new Set(av.allNodes.map((n) => n.node_id));
-        const nextHidden = av.hiddenNodes.filter((id) => validIds.has(id));
-        const nextOpacity = av.nodeOpacity.filter((item) => validIds.has(item.node_id));
-        let nextIso = av.isolatedNodes;
-        if (nextIso !== null) {
-          const filtered = nextIso.filter((id) => validIds.has(id));
-          nextIso = filtered.length > 0 ? filtered : null;
-        }
-        const pruned =
-          nextHidden.length !== av.hiddenNodes.length ||
-          nextOpacity.length !== av.nodeOpacity.length ||
-          nextIso !== av.isolatedNodes &&
-            (nextIso === null ||
-              av.isolatedNodes === null ||
-              nextIso.length !== av.isolatedNodes.length);
-        if (pruned) {
+      // IDs compact after removal. Match occurrences within each reattached file.
+      if (!isStale() && previousNodes.length) {
+        const ids = remapNodes(previousNodes, av.allNodes, fileMap);
+        const mapped = (values: number[]) => values.flatMap(id => ids.get(id) ?? []);
+        const nextHidden = mapped(av.hiddenNodes);
+        const nextOpacity = av.nodeOpacity.flatMap(item => {
+          const node_id = ids.get(item.node_id);
+          return node_id === undefined ? [] : [{ ...item, node_id }];
+        });
+        const iso = mapped(av.isolatedNodes ?? []);
+        const nextIso = iso.length ? iso : null;
+        if (av.hiddenNodes.length || av.nodeOpacity.length || av.isolatedNodes) {
           av.hiddenNodes = nextHidden;
           av.nodeOpacity = nextOpacity;
           av.isolatedNodes = nextIso;
@@ -872,7 +875,12 @@ export class CadEditorProvider
       background: var(--vscode-editor-background, #1e1e1e);
       color: var(--vscode-editor-foreground, #d4d4d4);
       font-family: var(--vscode-font-family, system-ui, sans-serif); font-size: 12px; }
-    #toolbar { position: fixed; top: 8px; left: 8px; z-index: 10; display: flex; gap: 4px;
+    #controls { position: fixed; inset: 8px 8px auto; z-index: 10; display: flex;
+      flex-direction: column; align-items: flex-start; gap: 8px; max-height: calc(100% - 16px);
+      pointer-events: none; }
+    #controls > div { pointer-events: auto; max-width: 100%; box-sizing: border-box;
+      min-height: 0; overflow: auto; overflow-wrap: anywhere; }
+    #toolbar { flex: 0 1 auto; max-height: 45vh; display: flex; gap: 4px;
       flex-wrap: wrap; align-items: center; padding: 4px 6px; border-radius: 6px;
       background: var(--vscode-sideBar-background, rgba(30,30,30,0.88));
       border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.3)); }
@@ -883,7 +891,7 @@ export class CadEditorProvider
       background: var(--vscode-button-secondaryBackground, rgba(0,127,212,0.25)); }
     #badge { margin-left: 6px; opacity: 0.78; font-size: 11px; }
     #viewport { display: block; width: 100%; height: 100%; touch-action: none; outline: none; }
-    #error { display: none; position: fixed; bottom: 12px; left: 12px; right: 12px;
+    #error { display: none; max-height: 25vh;
       padding: 8px 12px; border-radius: 4px; background: #5a1d1d; color: #f8d7da;
       border: 1px solid #be1100; white-space: pre-wrap; gap: 8px; align-items: flex-start;
       justify-content: space-between; z-index: 20; }
@@ -891,12 +899,12 @@ export class CadEditorProvider
     #error-text { flex: 1 1 auto; }
     #error-close { background: transparent; color: inherit; border: 1px solid rgba(248,215,218,0.4);
       border-radius: 3px; cursor: pointer; padding: 1px 6px; font: inherit; flex: 0 0 auto; }
-    #tree-drawer { display: none; position: fixed; top: 48px; left: 8px; z-index: 10;
-      width: 268px; max-height: calc(100% - 68px); overflow-y: auto; border-radius: 6px;
+    #tree-drawer { display: none; flex: 0 1 auto;
+      width: 268px;  overflow-y: auto; border-radius: 6px;
       padding: 6px; background: var(--vscode-sideBar-background, rgba(30,30,30,0.92));
       border: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.35)); }
     #tree-drawer.open { display: block; }
-    .tree-header { display: flex; align-items: center; gap: 4px; padding-bottom: 5px;
+    .tree-header { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-bottom: 5px;
       margin-bottom: 5px; border-bottom: 1px solid var(--vscode-widget-border, rgba(128,128,128,0.25)); }
     .tree-title { font-weight: 600; flex: 1 1 auto; }
     .tree-header button, .tree-row button { background: transparent; color: inherit;
@@ -917,15 +925,17 @@ export class CadEditorProvider
       border: 1px solid rgba(255,255,255,0.25); }
     .tree-name { flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .tree-row-bottom { display: flex; align-items: center; gap: 6px; padding-left: 13px; }
-    .tree-opacity { flex: 1 1 auto; height: 12px; }
+    .tree-opacity { min-width: 0; flex: 1 1 auto; height: 12px; }
     .tree-op-label { font-size: 10px; opacity: 0.75; width: 32px; text-align: right; }
   </style>
 </head>
 <body>
+  <div id="controls">
   <div id="toolbar"></div>
-  <div id="tree-drawer" role="region" aria-label="Assembly tree"></div>
-  <canvas id="viewport" tabindex="0"></canvas>
   <div id="error" role="alert"><span id="error-text"></span><button id="error-close" type="button" title="Dismiss error" aria-label="Dismiss error">&times;</button></div>
+  <div id="tree-drawer" role="region" aria-label="Assembly tree"></div>
+  </div>
+  <canvas id="viewport" tabindex="0"></canvas>
   <script nonce="${nonce}" src="${scriptUri}"></script>
 </body>
 </html>`;

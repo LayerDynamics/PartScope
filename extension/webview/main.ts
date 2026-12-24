@@ -201,6 +201,7 @@ window.addEventListener('message', (event) => {
     }
     toolbar.syncState(sync);
     const badge = String(msg.badge ?? 'Ready');
+    if (typeof msg.units === 'string') tree.setUnits(msg.units);
     const units = typeof msg.units === 'string' ? ` [${msg.units}]` : '';
     toolbar.setBadge(`${badge}${units}`);
 
@@ -224,6 +225,10 @@ window.addEventListener('message', (event) => {
       }
     }
   } else if (msg.type === 'ui_state') {
+    if (typeof msg.units === 'string') {
+      tree.setUnits(msg.units);
+      if (typeof msg.badge === 'string') toolbar.setBadge(msg.badge + ' [' + msg.units + ']');
+    }
     const sync: Partial<UiState> = {};
     if (
       msg.mode === 'shaded' ||

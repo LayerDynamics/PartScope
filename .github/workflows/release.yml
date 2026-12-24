@@ -12,13 +12,41 @@ on:
         default: false
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  preflight:
+    runs-on: ubuntu-latest
+    outputs:
+      publish: ${{ steps.intent.outputs.publish }}
+    steps:
+      - id: intent
+        env:
+          PUBLISH: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish }}
+        run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+
+      - name: Require signing and registry configuration before publication
+        if: steps.intent.outputs.publish == 'true'
+        env:
+          MACOS_READY: ${{ secrets.MACOS_CERT_P12 != '' && secrets.MACOS_CERT_PASSWORD != '' && secrets.APPLE_ID != '' && secrets.APPLE_TEAM_ID != '' && secrets.APPLE_APP_PASSWORD != '' }}
+          WINDOWS_READY: ${{ secrets.WINDOWS_CERT_PFX != '' && secrets.WINDOWS_CERT_PASSWORD != '' }}
+          VSCE_READY: ${{ vars.VSCE_TRUSTED_PUBLISHING == 'true' || secrets.VSCE_PAT != '' }}
+          OVSX_READY: ${{ vars.OVSX_TRUSTED_PUBLISHING == 'true' || secrets.OVSX_PAT != '' }}
+        run: |
+          missing=0
+          for check in MACOS_READY WINDOWS_READY VSCE_READY OVSX_READY; do
+            if [[ "${!check}" != true ]]; then
+              echo "::error::Missing release configuration for $check"
+              missing=1
+            fi
+          done
+          exit "$missing"
+
   build-vsix:
+    needs: preflight
     name: Build .vsix (${{ matrix.target }})
     strategy:
       fail-fast: false
@@ -105,7 +133,7 @@ jobs:
           fi
 
       - name: Sign & notarize macOS binary
-        if: runner.os == 'macOS'
+        if: runner.os == 'macOS' && needs.preflight.outputs.publish == 'true'
         env:
           MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
           MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
@@ -113,10 +141,6 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
         run: |
-          if [ -z "$MACOS_CERT_P12" ]; then
-            echo "MACOS_CERT_P12 not configured; skipping macOS signing."
-            exit 0
-          fi
           BIN="partscope-core/target/${{ matrix.rust_triple }}/release/${{ matrix.exe }}"
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
           CERT_PATH="$RUNNER_TEMP/cert.p12"
@@ -130,33 +154,31 @@ jobs:
           IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/Developer ID Application/{print $2; exit}')"
           codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BIN"
           codesign --verify --verbose=2 "$BIN"
-          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
-            ditto -c -k --keepParent "$BIN" "$RUNNER_TEMP/partscope-core.zip"
-            xcrun notarytool submit "$RUNNER_TEMP/partscope-core.zip" \
-              --apple-id "$APPLE_ID" \
-              --team-id "$APPLE_TEAM_ID" \
-              --password "$APPLE_APP_PASSWORD" \
-              --wait
-          fi
+          ditto -c -k --keepParent "$BIN" "$RUNNER_TEMP/partscope-core.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/partscope-core.zip" \
+            --apple-id "$APPLE_ID" \
+            --team-id "$APPLE_TEAM_ID" \
+            --password "$APPLE_APP_PASSWORD" \
+            --wait --output-format json > "$RUNNER_TEMP/notary.json"
+          jq -e '.status == "Accepted"' "$RUNNER_TEMP/notary.json"
           rm -f "$CERT_PATH" "$KEYCHAIN_PATH" "$RUNNER_TEMP/partscope-core.zip"
 
       - name: Sign Windows binary (Authenticode)
-        if: runner.os == 'Windows'
+        if: runner.os == 'Windows' && needs.preflight.outputs.publish == 'true'
         env:
           WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         shell: pwsh
         run: |
-          if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_PFX)) {
-            Write-Host "WINDOWS_CERT_PFX not configured; skipping Authenticode signing."
-            exit 0
-          }
           $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
           [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           if (-not $signtool) { throw "signtool.exe not found" }
           & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "partscope-core\target\${{ matrix.rust_triple }}\release\${{ matrix.exe }}"
+          if ($LASTEXITCODE -ne 0) { throw "Authenticode signing failed" }
+          & $signtool verify /pa "partscope-core\target\${{ matrix.rust_triple }}\release\${{ matrix.exe }}"
+          if ($LASTEXITCODE -ne 0) { throw "Authenticode verification failed" }
           Remove-Item $certPath -Force
 
       - name: Install extension dependencies
@@ -174,6 +196,7 @@ jobs:
           if-no-files-found: error
 
   build-vsix-universal:
+    needs: preflight
     name: Build universal fallback .vsix
     runs-on: ubuntu-latest
     steps:
@@ -201,12 +224,12 @@ jobs:
 
   publish:
     name: Publish to GitHub Release, VS Marketplace & Open VSX
-    needs: [build-vsix, build-vsix-universal]
+    needs: [preflight, build-vsix, build-vsix-universal]
     runs-on: ubuntu-latest
     permissions:
       contents: write
       id-token: write
-    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish == 'true'
+    if: needs.preflight.outputs.publish == 'true'
     steps:
       - uses: actions/checkout@v5
 
@@ -222,13 +245,6 @@ jobs:
       - name: List packaged .vsix files
         run: ls -lh artifacts/*.vsix
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: artifacts/*.vsix
-          generate_release_notes: true
-
       - name: Publish to VS Code Marketplace
         env:
           VSCE_TRUSTED_PUBLISHING: ${{ vars.VSCE_TRUSTED_PUBLISHING }}
@@ -240,7 +256,8 @@ jobs:
           elif [ -n "$VSCE_PAT" ]; then
             npx --yes @vscode/vsce@^4.0.0 publish --skip-duplicate -p "$VSCE_PAT" --packagePath artifacts/*.vsix
           else
-            echo "Neither VSCE_TRUSTED_PUBLISHING=true nor VSCE_PAT is configured; skipping VS Code Marketplace publish."
+            echo "Neither VSCE_TRUSTED_PUBLISHING=true nor VSCE_PAT is configured; cannot publish to VS Code Marketplace."
+            exit 1
           fi
 
       - name: Publish to Open VSX
@@ -257,5 +274,13 @@ jobs:
               npx --yes ovsx publish "$f" -p "$OVSX_PAT"
             done
           else
-            echo "Neither OVSX_TRUSTED_PUBLISHING=true nor OVSX_PAT is configured; skipping Open VSX publish."
+            echo "Neither OVSX_TRUSTED_PUBLISHING=true nor OVSX_PAT is configured; cannot publish to Open VSX."
+            exit 1
           fi
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.vsix
+          generate_release_notes: true

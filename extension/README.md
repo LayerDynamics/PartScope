@@ -1,62 +1,58 @@
 # PartScope
 
-Offline CAD and 3D model viewer for VS Code, Antigravity IDE, Cursor, and VSCodium.
+**Offline CAD & 3D geometry viewer for VS Code, AGY-IDE, Cursor, and VSCodium** powered by a native Rust geometry kernel and headless offscreen `wgpu` renderer.
 
-PartScope parses and renders models locally using a native Rust sidecar (`partscope-core`) with headless `wgpu` (Metal, DX12, Vulkan, or software fallback) and streams frames to a 2D `<canvas>` editor tab. No files leave your machine, no WebGL contexts are consumed across tabs, and Remote-SSH / Dev Container files are cached locally once so orbiting stays responsive on your local GPU.
+- **Fully offline** — no network access at runtime, no multi-MB WASM downloads, no files leave your machine.
+- **Native speed & memory ceiling** — parsing, B-Rep tessellation, and 3D rendering all run inside the local `partscope-core` sidecar process (`Metal` / `DX12` / `Vulkan` + automatic software adapter fallback).
+- **Thin zero-WebGL webview** — progressive frame streaming to a plain 2D `<canvas>` avoids Chromium's WebGL context limit across many open CAD tabs.
+- **Remote-SSH & Dev Containers friendly** — runs UI-first (`extensionKind: ["ui", "workspace"]`), staging remote files once into a bounded local cache so orbiting runs on your local GPU with zero SSH drag latency.
+
+Click a supported file in Explorer to open its 3D view. Use **Reopen Editor With… → Text Editor** to edit the source. **+ Add** combines files in one scene.
 
 ## Supported Formats
 
-| Format | Extensions | Opens As | Backend |
+| Format | Extensions (case-insensitive) | Default Priority | Backend |
 |---|---|---|---|
-| STEP | `.step`, `.stp` | Default editor | `ogeom` (with OCCT fallback) |
+| STEP | `.step`, `.stp` | Default editor | `ogeom` (primary) / `cadrum` OCCT fallback |
 | IGES | `.iges`, `.igs` | Default editor | `ogeom` |
-| BREP | `.brep`, `.brp` | Default editor | `ogeom` (ASCII) / OCCT (binary) |
-| STL | `.stl` | Default editor | `meshio` |
-| 3MF | `.3mf` | Default editor | `meshio` |
-| GLB | `.glb` | Default editor | `meshio` |
-| glTF | `.gltf` | *Open With → PartScope (3D Preview)* | `meshio` |
-| OBJ | `.obj` | *Open With → PartScope (3D Preview)* | `meshio` |
-| PLY | `.ply` | *Open With → PartScope (3D Preview)* | `meshio` |
-
-Text-based formats (`.gltf`, `.obj`, `.ply`) are registered as optional previews so opening them normally still opens the text editor.
-
-## Features & Controls
-
-- **Navigation:** Left-drag to orbit, right-drag or middle-drag to pan, scroll to zoom. Keyboard shortcuts: `F` to fit, `1`–`4` for Iso / Front / Right / Top views.
-- **Display modes:** Shaded, Edges (B-Rep curves), Wireframe, X-Ray, ground grid toggle, perspective/orthographic projection, and Z-up / Y-up toggle.
-- **Assembly tree & multi-file scenes:** Open the **Tree** panel to toggle per-part visibility, isolate parts, adjust opacity, or add and remove additional files in the same scene.
-- **Live reload:** Edits to the file on disk reload automatically.
+| BREP | `.brep`, `.brp` | Default editor | `ogeom` (ASCII) / `cadrum` OCCT (binary `BinTools`) |
+| STL | `.stl` | Default editor | Pure-Rust `meshio` |
+| 3MF | `.3mf` | Default editor | Pure-Rust `meshio` |
+| GLB | `.glb` | Default editor | Pure-Rust `meshio` |
+| glTF | `.gltf` | Default editor | Pure-Rust `meshio` (confined local/remote `.bin` siblings) |
+| OBJ | `.obj` | Default editor | Pure-Rust `meshio` |
+| PLY | `.ply` | Default editor | Pure-Rust `meshio` |
 
 ## Commands
 
-- `PartScope: Open 3D Model` (`partScope.openModel`) — open any supported CAD or mesh file.
-- `PartScope: Add File to Scene` (`partScope.addFile`) — add another model into the active viewer tab.
-- `PartScope: Remove File from Scene` (`partScope.removeFile`) — remove an added file from the active scene.
-- `PartScope: Save Snapshot` (`partScope.saveSnapshot`) — export a PNG snapshot of the current view.
+- **PartScope: Open 3D Model** (`partScope.openModel`) — pick any supported CAD or mesh file from disk.
+- **PartScope: Add File to Scene** (`partScope.addFile`) — append another CAD or mesh file into the active scene (also available via `+ Add` in the Assembly Tree drawer).
+- **PartScope: Remove File from Scene** (`partScope.removeFile`) — remove an attached file from a multi-file scene (also available via `×` in the Assembly Tree drawer).
+- **PartScope: Save Snapshot** (`partScope.saveSnapshot`) — export a PNG snapshot from the active viewport (respects current visibility, isolate, and opacity overrides).
 
 ## Settings
 
 | Setting | Default | Description |
 |---|---|---|
-| `partScope.units` | `"mm"` | Display unit label (`"mm"` or `"inch"`). |
-| `partScope.tessellation` | `"normal"` | Tessellation quality (`"draft"`, `"normal"`, or `"fine"`). |
-| `partScope.showGrid` | `true` | Show the ground reference grid. |
-| `partScope.upAxis` | `"auto"` | Default up axis (`"auto"`, `"z"`, or `"y"`). |
-| `partScope.interactiveScale` | `0.75` | Render resolution scale (`0.25`–`1.0`) while dragging. |
-| `partScope.maxRemoteFileMB` | `250` | Size limit before prompting when caching remote files. |
-| `partScope.sidecarPath` | `""` | Optional path to a custom `partscope-core` executable. |
+| `partScope.units` | `"mm"` | Display unit preference (`"mm"` \| `"inch"`) — reserved for upcoming measurement HUD. |
+| `partScope.tessellation` | `"normal"` | Tessellation density (`"draft"` \| `"normal"` \| `"fine"`). |
+| `partScope.showGrid` | `true` | Show the reference ground grid in the viewport. |
+| `partScope.upAxis` | `"auto"` | Up-axis orientation (`"auto"` \| `"z"` \| `"y"`). |
+| `partScope.interactiveScale` | `0.75` | Resolution scale (`0.25–1.0`) during interactive orbit/pan/zoom. |
+| `partScope.maxRemoteFileMB` | `250` | Maximum remote file size staged automatically over `vscode-remote://`. |
+| `partScope.sidecarPath` | `""` | Optional absolute path overriding the bundled `partscope-core` executable. |
 
-## Supported Platforms
+## Platform Support
 
-Prebuilt platform `.vsix` packages are built for:
-- macOS (`darwin-arm64`, Apple Silicon)
-- Linux (`linux-x64`, `linux-arm64`, glibc)
-- Windows (`win32-x64`, `win32-arm64` — `win32-arm64` uses `ogeom` only, without binary `.brep` / OCCT fallback)
+Platform-specific `.vsix` packages target:
+- `darwin-arm64`
+- `linux-x64`, `linux-arm64` (glibc; Alpine/musl is not currently supported)
+- `win32-x64`, `win32-arm64` (ARM64 only is built with `--no-default-features --features ogeom`, without binary `.brep` / OCCT fallback)
 
-Browser-only hosts (`vscode.dev`, `github.dev`) and Alpine/musl Linux are not supported.
+Web-only hosts (`vscode.dev` / `github.dev`) are not supported because a native sidecar cannot run in the browser.
 
-## License
+## Licensing
 
-Original PartScope code is licensed under the MIT License (`LICENSE`). The bundled `partscope-core` executable runs as a separate process and statically links `ogeom` (`LGPL-2.1-only`) and Open CASCADE Technology `8.0.2` (`LGPL-2.1` + `OCCT-exception-1.0`, except on `win32-arm64`).
+PartScope's original extension host, webview, and PartScope-authored Rust crates are licensed under the **MIT License** (`LICENSE`). The bundled `partscope-core` executable runs as a separate IPC process and statically links **`ogeom 0.27.0`** (`LGPL-2.1-only`) and **Open CASCADE Technology `8.0.2`** (`LGPL-2.1` + `OCCT-exception-1.0`, except on `win32-arm64` `ogeom`-only builds).
 
-See `THIRD_PARTY_NOTICES.md`, `COPYING.LESSER`, `COPYING`, and `OCCT_LGPL_EXCEPTION.txt` in this package for full license texts, source links, and relinking instructions.
+See **`THIRD_PARTY_NOTICES.md`**, **`COPYING.LESSER`**, **`COPYING`**, and **`OCCT_LGPL_EXCEPTION.txt`** included in this package for full license texts, OCCT attribution, source-code pointers, the LGPL-2.1 §6(b) 3-year written source offer, and instructions to rebuild and relink `partscope-core`.

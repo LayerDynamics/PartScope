@@ -61,6 +61,11 @@ export interface SceneNodeMeta {
   name: string;
   color?: [number, number, number, number] | null;
   is_construction: boolean;
+  properties?: {
+    area_mm2: number;
+    volume_mm3: number | null;
+    center_mm: [number, number, number] | null;
+  };
 }
 
 export interface SceneUpdated {

@@ -5,6 +5,11 @@ export interface SceneNodeInfo {
   name: string;
   color?: [number, number, number, number] | null;
   is_construction: boolean;
+  properties?: {
+    area_mm2: number;
+    volume_mm3: number | null;
+    center_mm: [number, number, number] | null;
+  };
 }
 
 export interface NodeOpacityEntry {
@@ -165,6 +170,20 @@ export function buildToolbar(
   };
 }
 
+export function formatProperties(p: NonNullable<SceneNodeInfo['properties']>, units: string): string[] {
+  const scale = units === 'inch' ? 25.4 : 1;
+  const unit = units === 'inch' ? 'in' : 'mm';
+  const format = (value: number) => Number(value.toPrecision(6)).toString();
+  const lines = [`Surface ≈ ${format(p.area_mm2 / scale ** 2)} ${unit}²`];
+  if (p.volume_mm3 !== null && p.center_mm !== null) {
+    lines.push(`Volume ≈ ${format(p.volume_mm3 / scale ** 3)} ${unit}³`);
+    lines.push(`Center of mass ≈ (${p.center_mm.map(v => format(v / scale)).join(', ')}) ${unit}`);
+  } else {
+    lines.push('Solid volume unavailable');
+  }
+  return lines;
+}
+
 export function buildAssemblyTree(
   root: HTMLElement,
   callbacks: {
@@ -174,11 +193,13 @@ export function buildAssemblyTree(
     onOpenChanged: (open: boolean) => void;
   },
 ): {
+  setUnits: (units: string) => void;
   setNodes: (nodes: SceneNodeInfo[]) => void;
   setNodeState: (ns: NodeVisibilityState) => void;
   setOpen: (open: boolean) => void;
   isOpen: () => boolean;
 } {
+  let units = 'mm';
   let nodes: SceneNodeInfo[] = [];
   let open = false;
   let showConstruction = true;
@@ -413,6 +434,19 @@ export function buildAssemblyTree(
       bottom.appendChild(opLabel);
       row.appendChild(bottom);
 
+      if (node.properties) {
+        const details = document.createElement('details');
+        const title = document.createElement('summary');
+        title.textContent = 'Properties';
+        details.appendChild(title);
+        for (const text of formatProperties(node.properties, units)) {
+          const line = document.createElement('div');
+          line.textContent = text;
+          details.appendChild(line);
+        }
+        details.title = 'Approximate surface area from rendered triangles. Center assumes uniform density.';
+        row.appendChild(details);
+      }
       list.appendChild(row);
     }
 
@@ -420,6 +454,11 @@ export function buildAssemblyTree(
   };
 
   return {
+    setUnits: (next) => {
+      if (next === units) return;
+      units = next;
+      render();
+    },
     setNodes: (next) => {
       nodes = next;
       render();

@@ -21,15 +21,8 @@ fn third_party_pythonocc_surf114_loads_finite_surface_mesh() {
     let path = iges_dir().join("surf114.igs");
     assert!(path.exists(), "missing {}", path.display());
     let t0 = Instant::now();
-    // Use draft-preset deflection so debug-mode tests on high-curvature Type 114 patches finish quickly.
     let s = OgeomKernel
-        .load_and_tessellate(
-            &path,
-            LoadOpts {
-                linear_deflection: 1.5,
-                angular_deflection: 0.6,
-            },
-        )
+        .load_and_tessellate(&path, LoadOpts::default())
         .expect("read_iges + tessellate surf114.igs");
     let dt = t0.elapsed();
     println!(

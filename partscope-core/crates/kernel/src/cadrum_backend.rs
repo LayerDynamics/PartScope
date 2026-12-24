@@ -86,8 +86,13 @@ impl Kernel for CadrumKernel {
         let mut analytic_surfaces = Vec::new();
         let mut total_vol = 0.0f64;
 
+        let mut moment = [0.0; 3];
         for s in &solids {
-            total_vol += s.volume();
+            let volume = s.volume();
+            total_vol += volume;
+            for (sum, c) in moment.iter_mut().zip(s.center().to_array()) {
+                *sum += c * volume;
+            }
             for f in s.iter_face() {
                 face_count += 1;
                 if s.colormap().contains_key(&f.id()) {
@@ -213,6 +218,11 @@ impl Kernel for CadrumKernel {
             .to_string();
         let parts = vec![crate::ScenePart {
             name: part_name,
+            solid_mass: (total_vol.is_finite() && total_vol > 0.0 && moment.iter().all(|v| v.is_finite()))
+                .then(|| crate::SolidMass {
+                    volume_mm3: total_vol,
+                    center_mm: moment.map(|c| c / total_vol),
+                }),
             color: None,
             is_construction: false,
             mesh: mesh.clone(),

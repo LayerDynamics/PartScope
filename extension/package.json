@@ -89,7 +89,7 @@
       {
         "viewType": "partScope.meshTextEditor",
         "displayName": "PartScope (3D Preview)",
-        "priority": "option",
+        "priority": "default",
         "selector": [
           {
             "filenamePattern": "*.[gG][lL][tT][fF]"

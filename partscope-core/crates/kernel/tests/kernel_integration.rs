@@ -478,6 +478,7 @@ fn open_shell_surface_handled_by_ogeom_and_documented_for_cadrum() {
     assert!(og.volume.is_none());
     assert!(og.product_names.iter().any(|n| n == "OpenSheet"));
     assert_bbox_close(&og, [0.0, 0.0, 0.0], [40.0, 30.0, 0.0], 1e-3);
+    assert!(og.parts.iter().all(|p| p.solid_mass.is_none()));
     assert!((triangle_area_sum(&og) - 1200.0).abs() < 1e-2);
 
     let cd = CadrumKernel
@@ -503,6 +504,11 @@ fn inch_units_step_conversion_and_reporting() {
         assert_mesh_integrity(s);
         assert_bbox_close(s, [0.0, 0.0, 0.0], [25.4, 50.8, 76.2], 1e-2);
         let vol = s.volume.expect("volume");
+        let mass = s.parts[0].solid_mass.as_ref().expect("solid properties");
+        assert!((mass.volume_mm3 - vol).abs() < 1e-5);
+        for (v, expected) in mass.center_mm.iter().zip([12.7, 25.4, 38.1]) {
+            assert!((v - expected).abs() < 0.01, "{mass:?}");
+        }
         assert!(
             (vol - expected_vol).abs() / expected_vol < 0.005,
             "{} vol={vol}, want {expected_vol}",
@@ -783,4 +789,25 @@ fn multi_part_step_emits_distinct_scene_parts() {
         "expected distinct product names, got {:?}",
         s.parts.iter().map(|p| &p.name).collect::<Vec<_>>()
     );
+}
+
+#[test]
+fn step_reference_point_becomes_a_separate_toggleable_node() {
+    let step = include_str!("../../../../test-corpus/step/box_with_hole.step");
+    let path = fixtures_dir().join("datum.step");
+    let data = step.replace("ENDSEC;\nEND-ISO", "#900=CARTESIAN_POINT('Fixture datum',(3.,4.,25.));
+#901=GEOMETRIC_CURVE_SET('',(#900));
+#902=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('COMPOUND',(#901),#429);
+#903=SHAPE_REPRESENTATION_RELATIONSHIP('','',#10,#902);
+ENDSEC;\nEND-ISO");
+    fs::write(&path, data).unwrap();
+    let loaded = OgeomKernel.load_and_tessellate(&path, LoadOpts::default()).unwrap();
+    assert_eq!(loaded.construction_count, 1);
+    assert_eq!(loaded.edge_count, 15);
+    let datum = loaded.parts.iter().find(|p| p.is_construction).unwrap();
+    assert_eq!(datum.name, "Fixture datum");
+    assert_eq!(datum.mesh.edges.len(), 3);
+    assert!(datum.mesh.edges.iter().all(|e| e.positions[1] == [3.,4.,25.]));
+    assert!(datum.solid_mass.is_none());
+    assert!(loaded.parts.iter().any(|p| !p.is_construction && p.mesh.triangle_count() > 0));
 }

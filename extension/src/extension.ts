@@ -22,7 +22,11 @@ export function activate(context: vscode.ExtensionContext): void {
       webviewOptions: opts,
       supportsMultipleEditorsPerDocument: false,
     }),
-    vscode.commands.registerCommand('partScope.openModel', async () => {
+    vscode.commands.registerCommand('partScope.openModel', async (uri?: vscode.Uri) => {
+      if (uri instanceof vscode.Uri) {
+        await vscode.commands.executeCommand('vscode.open', uri);
+        return;
+      }
       const picked = await vscode.window.showOpenDialog({
         canSelectMany: false,
         filters: {
@@ -33,7 +37,7 @@ export function activate(context: vscode.ExtensionContext): void {
         },
       });
       if (picked?.[0]) {
-        await vscode.commands.executeCommand('vscode.openWith', picked[0], 'partScope.cadEditor');
+        await vscode.commands.executeCommand('vscode.open', picked[0]);
       }
     }),
     vscode.commands.registerCommand('partScope.addFile', async () => {

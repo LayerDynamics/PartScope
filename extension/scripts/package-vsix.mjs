@@ -119,12 +119,15 @@ function assertAllowedEntries(entries, contextLabel) {
   }
 }
 
-function findReleaseBinary(targetCfg, target) {
+function findReleaseBinary(targetCfg, target, skipBuild) {
   const hostTarget = `${process.platform}-${process.arch}`;
   const candidates = [
     path.join(CORE_DIR, 'target', targetCfg.rustTriple, 'release', targetCfg.exe),
   ];
   if (target === hostTarget) {
+    // Native cargo builds omit --target. Only explicit reuse (including CI)
+    // should prefer a previously built, potentially signed triple artifact.
+    if (!skipBuild) candidates.length = 0;
     candidates.push(path.join(CORE_DIR, 'target', 'release', targetCfg.exe));
   }
   for (const p of candidates) {
@@ -278,7 +281,7 @@ async function main() {
         runDirect('cargo', cargoArgs, CORE_DIR);
       }
 
-      const builtBin = findReleaseBinary(targetCfg, opts.target);
+      const builtBin = findReleaseBinary(targetCfg, opts.target, opts.skipBuild);
       const stageDir = path.join(BIN_ROOT, opts.target);
       fs.mkdirSync(stageDir, { recursive: true });
       const stagedBin = path.join(stageDir, targetCfg.exe);

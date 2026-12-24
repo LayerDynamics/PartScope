@@ -84,7 +84,29 @@ impl SceneEntry {
     }
 }
 
-fn apply_transform_f64(mesh: &mut MeshBuffers, m: [f64; 16]) -> std::result::Result<(), String> {
+fn part_properties(part: &partscope_kernel::ScenePart) -> Option<partscope_proto::PartProperties> {
+    let mesh = &part.mesh;
+    if mesh.topology != Topology::Triangles || mesh.indices.is_empty() {
+        return None;
+    }
+    // Use the placed triangles so nonuniform scale and shear affect the surface area.
+    let mut area_mm2 = 0.0;
+    for tri in mesh.indices.chunks_exact(3) {
+        let a = mesh.positions.get(tri[0] as usize)?;
+        let b = mesh.positions.get(tri[1] as usize)?;
+        let c = mesh.positions.get(tri[2] as usize)?;
+        let [x, y, z] = std::array::from_fn(|i| b[i] - a[i]);
+        let [u, v, w] = std::array::from_fn(|i| c[i] - a[i]);
+        area_mm2 += 0.5 * (y*w-z*v).hypot(z*u-x*w).hypot(x*v-y*u);
+    }
+    area_mm2.is_finite().then(|| partscope_proto::PartProperties {
+        area_mm2,
+        volume_mm3: part.solid_mass.as_ref().map(|p| p.volume_mm3),
+        center_mm: part.solid_mass.as_ref().map(|p| p.center_mm),
+    })
+}
+
+fn apply_transform_f64(mesh: &mut MeshBuffers, m: [f64; 16], mass: &mut Option<partscope_kernel::SolidMass>) -> std::result::Result<(), String> {
     if !m.iter().all(|v| v.is_finite()) {
         return Err("transform_f64 contains non-finite value".into());
     }
@@ -112,6 +134,13 @@ fn apply_transform_f64(mesh: &mut MeshBuffers, m: [f64; 16]) -> std::result::Res
     let det = a[0][0] * (a[1][1] * a[2][2] - a[1][2] * a[2][1])
         - a[0][1] * (a[1][0] * a[2][2] - a[1][2] * a[2][0])
         + a[0][2] * (a[1][0] * a[2][1] - a[1][1] * a[2][0]);
+    if let Some(p) = mass {
+        p.center_mm = tx_pt(p.center_mm);
+        p.volume_mm3 *= det.abs();
+        if p.volume_mm3 <= 0.0 || !p.volume_mm3.is_finite() || !p.center_mm.iter().all(|v| v.is_finite()) {
+            *mass = None;
+        }
+    }
     let nm = if det.is_finite() && det.abs() > 1e-12 {
         let inv = 1.0 / det;
         [
@@ -166,6 +195,7 @@ fn build_loaded_file(
             name: stem,
             color: None,
             is_construction: false,
+            solid_mass: None,
             mesh: summary.mesh.clone(),
         });
     }
@@ -187,6 +217,7 @@ fn build_loaded_file(
             .to_string();
         nodes.push(SceneNodeMeta {
             node_id: root_id,
+            properties: None,
             parent_id: None,
             file_id,
             name: root_name,
@@ -200,7 +231,7 @@ fn build_loaded_file(
 
     for mut sp in summary.parts {
         if let Some(m) = transform_f64 {
-            apply_transform_f64(&mut sp.mesh, m)?;
+            apply_transform_f64(&mut sp.mesh, m, &mut sp.solid_mass)?;
         }
         if let Some((a, b)) = sp.mesh.bbox() {
             has_bbox = true;
@@ -213,6 +244,7 @@ fn build_loaded_file(
         *next_node_id = next_node_id.saturating_add(1);
         nodes.push(SceneNodeMeta {
             node_id: nid,
+            properties: part_properties(&sp),
             parent_id,
             file_id,
             name: sp.name,
@@ -1497,13 +1529,13 @@ mod tests {
         ];
         m[12] = f64::NAN;
         let mut mesh = sample_mesh();
-        assert!(apply_transform_f64(&mut mesh, m).is_err());
+        assert!(apply_transform_f64(&mut mesh, m, &mut None).is_err());
 
         m[12] = f64::INFINITY;
-        assert!(apply_transform_f64(&mut mesh, m).is_err());
+        assert!(apply_transform_f64(&mut mesh, m, &mut None).is_err());
 
         m[12] = 10.0;
-        apply_transform_f64(&mut mesh, m).unwrap();
+        apply_transform_f64(&mut mesh, m, &mut None).unwrap();
         assert_eq!(mesh.positions[0], [10.0, 0.0, 0.0]);
     }
 }

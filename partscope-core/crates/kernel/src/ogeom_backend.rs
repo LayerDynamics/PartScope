@@ -360,6 +360,16 @@ impl Kernel for OgeomKernel {
 
         let t0 = Instant::now();
         let text = read_cad_text_lossy(path)?;
+        // Type 114 bicubic patches can exhaust the synchronous viewer worker
+        // under fine subdivision. Detect directory records, independent of filename.
+        let mut opts = opts;
+        let spline_preview = matches!(ext.as_str(), "igs" | "iges") && text.lines().any(|line| {
+            line.as_bytes().get(72) == Some(&b'D') && line.get(..8).map(str::trim) == Some("114")
+        }) && (opts.linear_deflection < 1.5 || opts.angular_deflection < 0.6);
+        if spline_preview {
+            opts.linear_deflection = opts.linear_deflection.max(1.5);
+            opts.angular_deflection = opts.angular_deflection.max(0.6);
+        }
         let tol = Tolerances::default();
         let defl = Deflection::curvature_only(opts.linear_deflection, opts.angular_deflection)
             .map_err(|e| KernelError::Backend(e.to_string()))?;
@@ -492,6 +502,9 @@ impl Kernel for OgeomKernel {
                 }
             }
         }
+        if spline_preview {
+            warnings.push("IGES Type 114 detected: using draft tessellation for this document".into());
+        }
         let construction_count = doc.construction().len();
 
         let t1 = Instant::now();
@@ -578,10 +591,16 @@ impl Kernel for OgeomKernel {
             let is_solid_shape = explore(model, shape, Filter::OfType(ShapeType::Solid))
                 .map(|v| !v.is_empty())
                 .unwrap_or(false);
+            let mut solid_mass = None;
             if is_solid_shape {
                 if let Ok(mp) = volume_properties(model, shape, scaled_defl, tol) {
                     if mp.mass.is_finite() {
-                        total_vol += mp.mass * fallback_scale.powi(3);
+                        let volume_mm3 = mp.mass * fallback_scale.powi(3);
+                        let center_mm = [mp.centre.x, mp.centre.y, mp.centre.z].map(|c| c * fallback_scale);
+                        if volume_mm3.is_finite() && volume_mm3 > 0.0 && center_mm.iter().all(|v| v.is_finite()) {
+                            solid_mass = Some(crate::SolidMass { volume_mm3, center_mm });
+                        }
+                        total_vol += volume_mm3;
                         has_vol = true;
                     }
                 }
@@ -788,6 +807,7 @@ impl Kernel for OgeomKernel {
                     });
                 parts.push(crate::ScenePart {
                     name: part_name,
+                    solid_mass,
                     color: part_color_rgba,
                     is_construction: false,
                     mesh: MeshBuffers {
@@ -801,6 +821,34 @@ impl Kernel for OgeomKernel {
                         edges: part_edges,
                     },
                 });
+            }
+        }
+        if construction_count > 0 {
+            // Walk placements separately so assembly-level datums and repeated
+            // occurrences inherit their own transforms, never a solid's local offset.
+            let mut by_product = HashMap::new();
+            for item in doc.construction() {
+                by_product.entry(item.product).or_insert_with(Vec::new).push(item);
+            }
+            let mut stack: Vec<_> = doc.roots().into_iter()
+                .map(|id| (id, ogeom::topo::Location::identity())).collect();
+            while let Some((id, placement)) = stack.pop() {
+                if let Some(items) = by_product.get(&id) {
+                    let transform = placement.composed(model.datums())
+                        .map_err(|e| KernelError::Backend(e.to_string()))?;
+                    for item in items {
+                        if let Some(part) = datum_part(item, &transform, fallback_scale, tol) {
+                            parts.push(part);
+                        } else {
+                            warnings.push(format!("Cannot evaluate reference geometry {}", item.name));
+                        }
+                    }
+                }
+                if let Some(ProductKind::Assembly { children }) = doc.get(id).map(|p| &p.kind) {
+                    for child in children {
+                        stack.push((child.product, placement.then(&child.location)));
+                    }
+                }
             }
         }
         let tess_ms = t1.elapsed().as_secs_f64() * 1000.0;
@@ -818,6 +866,7 @@ impl Kernel for OgeomKernel {
         if parts.is_empty() {
             parts.push(crate::ScenePart {
                 name: file_stem,
+                solid_mass: None,
                 color: None,
                 is_construction: false,
                 mesh: mesh.clone(),
@@ -879,4 +928,77 @@ ENDSEC;
         assert!((scale - 25.4).abs() < 1e-6, "got {scale} ({label})");
         assert_eq!(label, "inch (scale=25.4)");
     }
+}
+
+// Render reference geometry as its own line node. Do not include these
+// display strokes in the B-Rep edge count, solid properties or export mesh.
+fn datum_part(
+    item: &ogeom::doc::Construction,
+    transform: &ogeom::math::Transform,
+    scale: f64,
+    tol: Tolerances,
+) -> Option<crate::ScenePart> {
+    use ogeom::doc::ConstructionGeometry as G;
+    use ogeom::geom::{Curve3d, Surface};
+    use ogeom::math::{Point, Vector};
+    let mut edges = Vec::new();
+    let mut positions = Vec::new();
+    let mut stroke = |points: Vec<Point>| {
+        let mut line = Vec::new();
+        for point in points {
+            let p = transform.apply(point);
+            let xyz = [p.x * scale, p.y * scale, p.z * scale];
+            if !xyz.iter().all(|x| x.is_finite()) {
+                return None;
+            }
+            positions.push(xyz);
+            line.push(xyz);
+        }
+        edges.push(EdgePolyline { edge_id: edges.len() as u64, positions: line });
+        Some(())
+    };
+    let lerp = |(lo, hi): (f64, f64), t: f64| lo + (hi - lo) * t;
+    match &item.geometry {
+        G::Point(p) => {
+            // One-millimetre world-space crosshair.
+            for axis in [Vector::new(1.,0.,0.), Vector::new(0.,1.,0.), Vector::new(0.,0.,1.)] {
+                let half = axis * (0.5 / scale);
+                stroke(vec![*p - half, *p, *p + half])?;
+            }
+        }
+        G::Axis(frame) => {
+            for axis in [frame.x(), frame.y(), frame.z()] {
+                stroke(vec![frame.origin(), frame.origin() + axis.vector() * (10. / scale)])?;
+            }
+        }
+        G::Curve { curve, range } => {
+            stroke((0..=128).map(|i| curve.point_at(lerp(*range, i as f64 / 128.), tol))
+                .collect::<std::result::Result<Vec<_>, _>>().ok()?)?;
+        }
+        G::Surface { surface, u, v } => {
+            // Boundary and interior isoparametric lines over the finite patch.
+            for i in 0..=4 {
+                let a = i as f64 / 4.;
+                for swap in [false, true] {
+                    stroke((0..=32).map(|j| {
+                        let b = j as f64 / 32.;
+                        let (s,t) = if swap { (b,a) } else { (a,b) };
+                        surface.point_at(lerp(*u,s), lerp(*v,t), tol)
+                    }).collect::<std::result::Result<Vec<_>, _>>().ok()?)?;
+                }
+            }
+        }
+    }
+    Some(crate::ScenePart {
+        name: if item.name.trim().is_empty() { "Reference".into() } else { item.name.clone() },
+        color: None,
+        is_construction: true,
+        solid_mass: None,
+        mesh: MeshBuffers {
+            topology: crate::Topology::Triangles,
+            positions,
+            normals: vec![], indices: vec![], face_ids: vec![], face_colors: vec![],
+            vertex_colors: None, edges,
+        },
+    })
 }
