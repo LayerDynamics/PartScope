@@ -1,58 +1,36 @@
 # PartScope
 
-**Offline CAD & 3D geometry viewer for VS Code, AGY-IDE, Cursor, and VSCodium** powered by a native Rust geometry kernel and headless offscreen `wgpu` renderer.
+Click a CAD file or mesh in the VS Code Explorer to open a 3D view. PartScope renders local files offline.
 
-- **Fully offline** — no network access at runtime, no multi-MB WASM downloads, no files leave your machine.
-- **Native speed & memory ceiling** — parsing, B-Rep tessellation, and 3D rendering all run inside the local `partscope-core` sidecar process (`Metal` / `DX12` / `Vulkan` + automatic software adapter fallback).
-- **Thin zero-WebGL webview** — progressive frame streaming to a plain 2D `<canvas>` avoids Chromium's WebGL context limit across many open CAD tabs.
-- **Remote-SSH & Dev Containers friendly** — runs UI-first (`extensionKind: ["ui", "workspace"]`), staging remote files once into a bounded local cache so orbiting runs on your local GPU with zero SSH drag latency.
+## Controls
 
-Click a supported file in Explorer to open its 3D view. Use **Reopen Editor With… → Text Editor** to edit the source. **+ Add** combines files in one scene.
+Press **F** to fit the model in the window. Use **1** for an isometric view, **2** for front, **3** for right and **4** for top.
 
-## Supported Formats
+Use **Edges** to see the outline of each face or **X-Ray** to look inside a solid. Click **PNG** to save the current view.
 
-| Format | Extensions (case-insensitive) | Default Priority | Backend |
-|---|---|---|---|
-| STEP | `.step`, `.stp` | Default editor | `ogeom` (primary) / `cadrum` OCCT fallback |
-| IGES | `.iges`, `.igs` | Default editor | `ogeom` |
-| BREP | `.brep`, `.brp` | Default editor | `ogeom` (ASCII) / `cadrum` OCCT (binary `BinTools`) |
-| STL | `.stl` | Default editor | Pure-Rust `meshio` |
-| 3MF | `.3mf` | Default editor | Pure-Rust `meshio` |
-| GLB | `.glb` | Default editor | Pure-Rust `meshio` |
-| glTF | `.gltf` | Default editor | Pure-Rust `meshio` (confined local/remote `.bin` siblings) |
-| OBJ | `.obj` | Default editor | Pure-Rust `meshio` |
-| PLY | `.ply` | Default editor | Pure-Rust `meshio` |
+## Assemblies
 
-## Commands
+Click **Tree** to see the parts in the model. **Hide** removes a part from view. **Iso** shows just that part. Use the slider to adjust opacity.
 
-- **PartScope: Open 3D Model** (`partScope.openModel`) — pick any supported CAD or mesh file from disk.
-- **PartScope: Add File to Scene** (`partScope.addFile`) — append another CAD or mesh file into the active scene (also available via `+ Add` in the Assembly Tree drawer).
-- **PartScope: Remove File from Scene** (`partScope.removeFile`) — remove an attached file from a multi-file scene (also available via `×` in the Assembly Tree drawer).
-- **PartScope: Save Snapshot** (`partScope.saveSnapshot`) — export a PNG snapshot from the active viewport (respects current visibility, isolate, and opacity overrides).
+Expand **Properties** for approximate surface area. For closed solids, PartScope also reports volume and center of mass assuming uniform density.
+
+Click **+ Add** to load another file into the same scene. Click **×** beside an added file to remove it. **Show All** clears visibility and opacity changes.
+
+## File formats
+
+- CAD files include STEP (.step, .stp), IGES (.iges, .igs) and BREP (.brep, .brp).
+- Meshes and point clouds include STL, 3MF, OBJ, PLY, GLB and glTF.
+
+For glTF, keep external buffers and images in the model folder or its subfolders. To edit a text file such as OBJ, use **Reopen Editor With… → Text Editor**.
 
 ## Settings
 
-| Setting | Default | Description |
-|---|---|---|
-| `partScope.units` | `"mm"` | Display unit preference (`"mm"` \| `"inch"`) — reserved for upcoming measurement HUD. |
-| `partScope.tessellation` | `"normal"` | Tessellation density (`"draft"` \| `"normal"` \| `"fine"`). |
-| `partScope.showGrid` | `true` | Show the reference ground grid in the viewport. |
-| `partScope.upAxis` | `"auto"` | Up-axis orientation (`"auto"` \| `"z"` \| `"y"`). |
-| `partScope.interactiveScale` | `0.75` | Resolution scale (`0.25–1.0`) during interactive orbit/pan/zoom. |
-| `partScope.maxRemoteFileMB` | `250` | Maximum remote file size staged automatically over `vscode-remote://`. |
-| `partScope.sidecarPath` | `""` | Optional absolute path overriding the bundled `partscope-core` executable. |
+Search for `PartScope` in VS Code Settings. Set `partScope.units` to `mm` or `inch` for part properties. If a file opens sideways, change `partScope.upAxis` to `y` or `z`.
 
-## Platform Support
+For large models, try `draft` under `partScope.tessellation`. Lower `partScope.interactiveScale` to reduce rendering resolution while moving the camera.
 
-Platform-specific `.vsix` packages target:
-- `darwin-arm64`
-- `linux-x64`, `linux-arm64` (glibc; Alpine/musl is not currently supported)
-- `win32-x64`, `win32-arm64` (ARM64 only is built with `--no-default-features --features ogeom`, without binary `.brep` / OCCT fallback)
+## Requirements
 
-Web-only hosts (`vscode.dev` / `github.dev`) are not supported because a native sidecar cannot run in the browser.
+Use desktop VS Code on Apple silicon, Linux x64 or ARM64, or Windows x64 or ARM64. Windows ARM64 supports ASCII BREP only. The universal package requires a local executable configured through `partScope.sidecarPath`.
 
-## Licensing
-
-PartScope's original extension host, webview, and PartScope-authored Rust crates are licensed under the **MIT License** (`LICENSE`). The bundled `partscope-core` executable runs as a separate IPC process and statically links **`ogeom 0.27.0`** (`LGPL-2.1-only`) and **Open CASCADE Technology `8.0.2`** (`LGPL-2.1` + `OCCT-exception-1.0`, except on `win32-arm64` `ogeom`-only builds).
-
-See **`THIRD_PARTY_NOTICES.md`**, **`COPYING.LESSER`**, **`COPYING`**, and **`OCCT_LGPL_EXCEPTION.txt`** included in this package for full license texts, OCCT attribution, source-code pointers, the LGPL-2.1 §6(b) 3-year written source offer, and instructions to rebuild and relink `partscope-core`.
+PartScope uses the MIT License. The package includes third-party licenses and relinking instructions in THIRD_PARTY_NOTICES.md.
