@@ -25,9 +25,6 @@ jobs:
           - os: ubuntu-24.04-arm
             cargo_args: ""
             install_linux_deps: true
-          - os: macos-15-intel
-            cargo_args: ""
-            install_linux_deps: false
           - os: windows-latest
             cargo_args: ""
             install_linux_deps: false

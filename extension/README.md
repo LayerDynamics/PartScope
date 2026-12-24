@@ -49,7 +49,7 @@ Text-based formats (`.gltf`, `.obj`, `.ply`) are registered as optional previews
 ## Supported Platforms
 
 Prebuilt platform `.vsix` packages are built for:
-- macOS (`darwin-arm64`, `darwin-x64`)
+- macOS (`darwin-arm64`, Apple Silicon)
 - Linux (`linux-x64`, `linux-arm64`, glibc)
 - Windows (`win32-x64`, `win32-arm64` — `win32-arm64` uses `ogeom` only, without binary `.brep` / OCCT fallback)
 
