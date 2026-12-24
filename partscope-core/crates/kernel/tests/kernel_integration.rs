@@ -795,11 +795,13 @@ fn multi_part_step_emits_distinct_scene_parts() {
 fn step_reference_point_becomes_a_separate_toggleable_node() {
     let step = include_str!("../../../../test-corpus/step/box_with_hole.step");
     let path = fixtures_dir().join("datum.step");
-    let data = step.replace("ENDSEC;\nEND-ISO", "#900=CARTESIAN_POINT('Fixture datum',(3.,4.,25.));
+    let mut data = step.to_owned();
+    let end = data.rfind("ENDSEC;").expect("STEP data section terminator");
+    data.insert_str(end, "#900=CARTESIAN_POINT('Fixture datum',(3.,4.,25.));
 #901=GEOMETRIC_CURVE_SET('',(#900));
 #902=GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION('COMPOUND',(#901),#429);
 #903=SHAPE_REPRESENTATION_RELATIONSHIP('','',#10,#902);
-ENDSEC;\nEND-ISO");
+");
     fs::write(&path, data).unwrap();
     let loaded = OgeomKernel.load_and_tessellate(&path, LoadOpts::default()).unwrap();
     assert_eq!(loaded.construction_count, 1);
