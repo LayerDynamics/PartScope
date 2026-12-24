@@ -263,6 +263,13 @@ jobs:
             : "${VSCE_PAT:?Missing Marketplace credential}"
           fi
           extension/node_modules/.bin/vsce publish "${auth[@]}" --skip-duplicate --packagePath artifacts/*.vsix
+      - name: Retarget Open VSX packages to PartScope namespace
+        if: matrix.registry == 'openvsx'
+        env:
+          OPENVSX_PUBLISHER: ${{ vars.OVSX_PUBLISHER || 'PartScope' }}
+        run: |
+          python3 extension/scripts/retarget-vsix-publisher.py artifacts openvsx-artifacts "$OPENVSX_PUBLISHER"
+          python3 extension/scripts/check-release.py openvsx-artifacts --publisher "$OPENVSX_PUBLISHER"
       - name: Publish Open VSX packages
         if: matrix.registry == 'openvsx'
         env:
@@ -276,7 +283,7 @@ jobs:
           else
             : "${OVSX_PAT:?Missing Open VSX credential}"
           fi
-          extension/node_modules/.bin/ovsx publish "${auth[@]}" --skip-duplicate --packagePath artifacts/*.vsix
+          extension/node_modules/.bin/ovsx publish "${auth[@]}" --skip-duplicate --packagePath openvsx-artifacts/*.vsix
 
   github-release:
     needs: deploy
