@@ -11,6 +11,10 @@ on:
         type: boolean
         default: false
 
+concurrency:
+  group: partscope-release
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -23,10 +27,21 @@ jobs:
     outputs:
       publish: ${{ steps.intent.outputs.publish }}
     steps:
+      - uses: actions/checkout@v5
       - id: intent
         env:
           PUBLISH: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')) || inputs.publish }}
-        run: echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
+        run: |
+          version=$(jq -er .version extension/package.json)
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::Expected tag v$version"
+            exit 1
+          fi
+          if [[ "$PUBLISH" == true && "$GITHUB_REF_TYPE" != tag && "$GITHUB_REF_NAME" != main ]]; then
+            echo "::error::Publish from main or a matching version tag"
+            exit 1
+          fi
+          echo "publish=$PUBLISH" >> "$GITHUB_OUTPUT"
 
       - name: Require signing and registry configuration before publication
         if: steps.intent.outputs.publish == 'true'
@@ -44,6 +59,10 @@ jobs:
             fi
           done
           exit "$missing"
+
+  tests:
+    needs: preflight
+    uses: ./.github/workflows/ci.yml
 
   build-vsix:
     needs: preflight
@@ -222,65 +241,88 @@ jobs:
           path: "part-scope-*.vsix"
           if-no-files-found: error
 
-  publish:
-    name: Publish to GitHub Release, VS Marketplace & Open VSX
-    needs: [preflight, build-vsix, build-vsix-universal]
+  validate:
+    needs: [tests, build-vsix, build-vsix-universal]
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      id-token: write
-    if: needs.preflight.outputs.publish == 'true'
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          path: artifacts
+          merge-multiple: true
+      - run: python3 extension/scripts/check-release.py artifacts
 
+  deploy:
+    needs: [preflight, validate]
+    if: needs.preflight.outputs.publish == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        registry: [marketplace, openvsx]
+    name: Deploy to ${{ matrix.registry }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: "22"
-
+      - run: npm ci --ignore-scripts
+        working-directory: extension
       - uses: actions/download-artifact@v4
         with:
+          pattern: vsix-*
           path: artifacts
           merge-multiple: true
-
-      - name: List packaged .vsix files
-        run: ls -lh artifacts/*.vsix
-
-      - name: Publish to VS Code Marketplace
+      - run: python3 extension/scripts/check-release.py artifacts
+      - name: Publish Visual Studio Marketplace packages
+        if: matrix.registry == 'marketplace'
         env:
-          VSCE_TRUSTED_PUBLISHING: ${{ vars.VSCE_TRUSTED_PUBLISHING }}
+          TRUSTED: ${{ vars.VSCE_TRUSTED_PUBLISHING }}
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
         run: |
-          if [ "$VSCE_TRUSTED_PUBLISHING" = "true" ]; then
-            # Single invocation: GitHub OIDC token can be exchanged only once per job.
-            npx --yes @vscode/vsce@^4.0.0 publish --oidc --skip-duplicate --packagePath artifacts/*.vsix
-          elif [ -n "$VSCE_PAT" ]; then
-            npx --yes @vscode/vsce@^4.0.0 publish --skip-duplicate -p "$VSCE_PAT" --packagePath artifacts/*.vsix
+          auth=()
+          if [[ "$TRUSTED" == true ]]; then
+            unset VSCE_PAT
+            auth+=(--oidc)
           else
-            echo "Neither VSCE_TRUSTED_PUBLISHING=true nor VSCE_PAT is configured; cannot publish to VS Code Marketplace."
-            exit 1
+            : "${VSCE_PAT:?Missing Marketplace credential}"
           fi
-
-      - name: Publish to Open VSX
+          extension/node_modules/.bin/vsce publish "${auth[@]}" --skip-duplicate --packagePath artifacts/*.vsix
+      - name: Publish Open VSX packages
+        if: matrix.registry == 'openvsx'
         env:
-          OVSX_TRUSTED_PUBLISHING: ${{ vars.OVSX_TRUSTED_PUBLISHING }}
+          TRUSTED: ${{ vars.OVSX_TRUSTED_PUBLISHING }}
           OVSX_PAT: ${{ secrets.OVSX_PAT }}
         run: |
-          if [ "$OVSX_TRUSTED_PUBLISHING" = "true" ]; then
-            for f in artifacts/*.vsix; do
-              npx --yes ovsx publish "$f" --trusted-publishing
-            done
-          elif [ -n "$OVSX_PAT" ]; then
-            for f in artifacts/*.vsix; do
-              npx --yes ovsx publish "$f" -p "$OVSX_PAT"
-            done
+          auth=()
+          if [[ "$TRUSTED" == true ]]; then
+            unset OVSX_PAT
+            auth+=(--trusted-publishing)
           else
-            echo "Neither OVSX_TRUSTED_PUBLISHING=true nor OVSX_PAT is configured; cannot publish to Open VSX."
-            exit 1
+            : "${OVSX_PAT:?Missing Open VSX credential}"
           fi
+          extension/node_modules/.bin/ovsx publish "${auth[@]}" --skip-duplicate --packagePath artifacts/*.vsix
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+  github-release:
+    needs: deploy
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: vsix-*
+          path: artifacts
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*.vsix
+          fail_on_unmatched_files: true
           generate_release_notes: true

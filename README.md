@@ -62,3 +62,11 @@ Before publishing v0.4.0 to VS Code Marketplace and Open VSX:
   - **Open VSX:** Register this repo/workflow under Trusted Publishers on `open-vsx.org`, then set repository variable `OVSX_TRUSTED_PUBLISHING=true`. (Legacy fallback secret: `OVSX_PAT`.)
 - [ ] Verify every target `.vsix` passes size checks (`< 100 MB` for VS Marketplace, `< 256 MB` for Open VSX) and contains zero disallowed files (`src/`, `webview/`, `test/`, `out-test/`, `*.map`, `node_modules/`, `spike`, `test-corpus/`).
 - [ ] Smoke-test `win32-arm64` build (`--no-default-features --features ogeom`, noting no binary `.brep` / OCCT fallback) and Linux software-adapter fallback (Lavapipe).
+
+## Running a release
+
+1. Set the version in `extension/package.json` and its lockfile. Commit the changes and run **Actions → Release → Run workflow** with **publish** unchecked. This tests the revision and builds unsigned packages without registry credentials.
+2. Inspect the six artifacts and their SHA-256 digests in the validation log. The universal fallback requires a separately configured sidecar. Confirm both publisher accounts and the signing credentials in the checklist above.
+3. Push a matching version tag such as `v0.4.0` only when ready to publish. Tag pushes start signing and publication automatically. Manual runs with **publish** checked also publish from main or a matching tag. Only tags create a GitHub Release.
+
+Both registries receive the same validated files. Each deployment has its own job and credential. Trusted publishing takes precedence over a PAT. If one upload fails, rerun the failed jobs for that same revision. Check the registry entries before retrying because the CLIs skip existing versions and cannot replace their contents. A GitHub Release waits for both deployments to succeed.
