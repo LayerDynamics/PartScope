@@ -1,0 +1,186 @@
+{
+  "name": "part-scope",
+  "displayName": "PartScope",
+  "description": "Offline CAD & 3D geometry viewer powered by a native Rust kernel and headless wgpu renderer.",
+  "publisher": "layerdynamics",
+  "license": "MIT AND LGPL-2.1-only",
+  "version": "0.4.0",
+  "icon": "icon.png",
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "cad",
+    "step",
+    "iges",
+    "brep",
+    "stl",
+    "obj",
+    "ply",
+    "3mf",
+    "gltf",
+    "glb",
+    "3d",
+    "viewer",
+    "wgpu",
+    "offline"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LayerDynamics/PartScope.git"
+  },
+  "homepage": "https://github.com/LayerDynamics/PartScope#readme",
+  "bugs": {
+    "url": "https://github.com/LayerDynamics/PartScope/issues"
+  },
+  "qna": "https://github.com/LayerDynamics/PartScope/discussions",
+  "engines": {
+    "vscode": "^1.90.0"
+  },
+  "extensionKind": [
+    "ui",
+    "workspace"
+  ],
+  "main": "./dist/extension.js",
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.webview.json --noEmit",
+    "build": "node esbuild.mjs",
+    "test": "node esbuild.mjs && node --test test/e2e.test.mjs",
+    "package": "node scripts/package-vsix.mjs",
+    "package:universal": "node scripts/package-vsix.mjs --universal"
+  },
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "partScope.cadEditor",
+        "displayName": "PartScope",
+        "priority": "default",
+        "selector": [
+          {
+            "filenamePattern": "*.[sS][tT][lL]"
+          },
+          {
+            "filenamePattern": "*.[sS][tT][eE][pP]"
+          },
+          {
+            "filenamePattern": "*.[sS][tT][pP]"
+          },
+          {
+            "filenamePattern": "*.[iI][gG][eE][sS]"
+          },
+          {
+            "filenamePattern": "*.[iI][gG][sS]"
+          },
+          {
+            "filenamePattern": "*.[bB][rR][eE][pP]"
+          },
+          {
+            "filenamePattern": "*.[bB][rR][pP]"
+          },
+          {
+            "filenamePattern": "*.3[mM][fF]"
+          },
+          {
+            "filenamePattern": "*.[gG][lL][bB]"
+          }
+        ]
+      },
+      {
+        "viewType": "partScope.meshTextEditor",
+        "displayName": "PartScope (3D Preview)",
+        "priority": "option",
+        "selector": [
+          {
+            "filenamePattern": "*.[gG][lL][tT][fF]"
+          },
+          {
+            "filenamePattern": "*.[oO][bB][jJ]"
+          },
+          {
+            "filenamePattern": "*.[pP][lL][yY]"
+          }
+        ]
+      }
+    ],
+    "commands": [
+      {
+        "command": "partScope.openModel",
+        "title": "Open 3D Model",
+        "category": "PartScope"
+      },
+      {
+        "command": "partScope.addFile",
+        "title": "Add File to Scene",
+        "category": "PartScope"
+      },
+      {
+        "command": "partScope.removeFile",
+        "title": "Remove File from Scene",
+        "category": "PartScope"
+      },
+      {
+        "command": "partScope.saveSnapshot",
+        "title": "Save Snapshot",
+        "category": "PartScope"
+      }
+    ],
+    "configuration": {
+      "title": "PartScope",
+      "properties": {
+        "partScope.units": {
+          "type": "string",
+          "enum": [
+            "mm",
+            "inch"
+          ],
+          "default": "mm"
+        },
+        "partScope.tessellation": {
+          "type": "string",
+          "enum": [
+            "draft",
+            "normal",
+            "fine"
+          ],
+          "default": "normal"
+        },
+        "partScope.showGrid": {
+          "type": "boolean",
+          "default": true
+        },
+        "partScope.upAxis": {
+          "type": "string",
+          "enum": [
+            "auto",
+            "z",
+            "y"
+          ],
+          "default": "auto"
+        },
+        "partScope.interactiveScale": {
+          "type": "number",
+          "minimum": 0.25,
+          "maximum": 1,
+          "default": 0.75
+        },
+        "partScope.maxRemoteFileMB": {
+          "type": "number",
+          "minimum": 10,
+          "default": 250
+        },
+        "partScope.sidecarPath": {
+          "type": "string",
+          "default": ""
+        }
+      }
+    }
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "^1.90.0",
+    "@vscode/vsce": "^4.1.1",
+    "esbuild": "^0.25.0",
+    "typescript": "^5.7.0"
+  }
+}

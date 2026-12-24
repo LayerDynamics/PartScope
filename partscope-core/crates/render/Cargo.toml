@@ -1,0 +1,13 @@
+[package]
+name = "partscope-render"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[dependencies]
+bytemuck = { version = "1.25", features = ["derive"] }
+glam = "0.34"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+pollster = "1.0"
+thiserror = "2"
+wgpu = "31.0"

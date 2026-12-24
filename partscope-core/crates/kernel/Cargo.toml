@@ -1,0 +1,16 @@
+[package]
+name = "partscope-kernel"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[features]
+default = ["cadrum", "ogeom"]
+cadrum = ["dep:cadrum"]
+ogeom = ["dep:ogeom"]
+
+[dependencies]
+partscope-meshio = { path = "../meshio" }
+thiserror = "2"
+cadrum = { version = "0.9.3", optional = true, default-features = false }
+ogeom = { version = "0.27.0", optional = true }

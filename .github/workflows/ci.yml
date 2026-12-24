@@ -1,0 +1,118 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  rust:
+    name: Rust (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            cargo_args: ""
+            install_linux_deps: true
+          - os: ubuntu-24.04-arm
+            cargo_args: ""
+            install_linux_deps: true
+          - os: macos-14
+            cargo_args: ""
+            install_linux_deps: false
+          - os: windows-latest
+            cargo_args: ""
+            install_linux_deps: false
+          - os: windows-11-arm
+            # cadrum 0.9.3 has no prebuilt OCCT archive for aarch64-pc-windows-msvc.
+            cargo_args: "--no-default-features --features ogeom"
+            install_linux_deps: false
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: partscope-core
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux Vulkan/Mesa dependencies
+        if: matrix.install_linux_deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev mesa-vulkan-drivers libfontconfig1-dev pkg-config
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo & OCCT artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            partscope-core/target/occt-*
+            partscope-core/target/debug/deps
+            partscope-core/target/debug/build
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('partscope-core/Cargo.lock') }}-${{ matrix.cargo_args }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build sidecar binary
+        run: cargo build --locked -p partscope-server --bin partscope-core ${{ matrix.cargo_args }}
+
+      - name: Run Rust workspace tests
+        run: |
+          if [ -n "${{ matrix.cargo_args }}" ]; then
+            cargo test --locked -p partscope-proto -p partscope-meshio -p partscope-server ${{ matrix.cargo_args }}
+          else
+            cargo test --locked --workspace
+          fi
+        shell: bash
+
+  extension:
+    name: Extension (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install extension dependencies
+        working-directory: extension
+        run: npm ci
+
+      - name: Typecheck & build extension
+        working-directory: extension
+        run: npm run typecheck && npm run build
+
+      - name: Verify bundle guard refuses packaging without staged binary
+        run: |
+          if node extension/scripts/verify-bundle.mjs --target darwin-arm64; then
+            echo "ERROR: verify-bundle.mjs unexpectedly succeeded without a staged binary!"
+            exit 1
+          fi
+          echo "OK: verify-bundle.mjs refused packaging without a staged binary."
+        shell: bash
+
+      - name: Validate universal fallback dry run & packager scripts
+        run: |
+          node --check extension/scripts/package-vsix.mjs
+          node --check extension/scripts/verify-bundle.mjs
+          node extension/scripts/package-vsix.mjs --universal --dry-run
+        shell: bash

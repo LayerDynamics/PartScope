@@ -1,0 +1,265 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "Publish built .vsix artifacts to VS Marketplace and Open VSX"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build-vsix:
+    name: Build .vsix (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: darwin-arm64
+            os: macos-14
+            rust_triple: aarch64-apple-darwin
+            exe: partscope-core
+            cargo_args: ""
+            install_linux_deps: false
+          - target: darwin-x64
+            os: macos-13
+            rust_triple: x86_64-apple-darwin
+            exe: partscope-core
+            cargo_args: ""
+            install_linux_deps: false
+          - target: linux-x64
+            os: ubuntu-latest
+            rust_triple: x86_64-unknown-linux-gnu
+            exe: partscope-core
+            cargo_args: ""
+            install_linux_deps: true
+          - target: linux-arm64
+            os: ubuntu-24.04-arm
+            rust_triple: aarch64-unknown-linux-gnu
+            exe: partscope-core
+            cargo_args: ""
+            install_linux_deps: true
+          - target: win32-x64
+            os: windows-latest
+            rust_triple: x86_64-pc-windows-msvc
+            exe: partscope-core.exe
+            cargo_args: ""
+            install_linux_deps: false
+          - target: win32-arm64
+            os: windows-11-arm
+            rust_triple: aarch64-pc-windows-msvc
+            exe: partscope-core.exe
+            # cadrum 0.9.3 has no prebuilt OCCT archive for aarch64-pc-windows-msvc.
+            cargo_args: "--no-default-features --features ogeom"
+            install_linux_deps: false
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux dependencies
+        if: matrix.install_linux_deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libvulkan-dev mesa-vulkan-drivers libfontconfig1-dev pkg-config unzip
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Cache Cargo & OCCT release artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            partscope-core/target/occt-*
+            partscope-core/target/release/deps
+            partscope-core/target/release/build
+          key: cargo-release-${{ matrix.target }}-${{ hashFiles('partscope-core/Cargo.lock') }}-${{ matrix.cargo_args }}
+          restore-keys: |
+            cargo-release-${{ matrix.target }}-
+
+      - name: Build release sidecar (partscope-core only)
+        working-directory: partscope-core
+        run: cargo build --release --locked -p partscope-server --bin partscope-core ${{ matrix.cargo_args }}
+
+      - name: Audit dynamic library dependencies (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: |
+          BIN="partscope-core/target/release/${{ matrix.exe }}"
+          if [ "${{ runner.os }}" = "macOS" ]; then
+            otool -L "$BIN"
+          else
+            ldd "$BIN"
+          fi
+
+      - name: Sign & notarize macOS binary
+        if: runner.os == 'macOS'
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+        run: |
+          if [ -z "$MACOS_CERT_P12" ]; then
+            echo "MACOS_CERT_P12 not configured; skipping macOS signing."
+            exit 0
+          fi
+          BIN="partscope-core/target/release/${{ matrix.exe }}"
+          KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
+          CERT_PATH="$RUNNER_TEMP/cert.p12"
+          echo "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
+          security create-keychain -p "" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "" "$KEYCHAIN_PATH"
+          security import "$CERT_PATH" -k "$KEYCHAIN_PATH" -P "$MACOS_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+          IDENTITY="$(security find-identity -v -p codesigning "$KEYCHAIN_PATH" | awk '/Developer ID Application/{print $2; exit}')"
+          codesign --force --options runtime --timestamp --sign "$IDENTITY" "$BIN"
+          codesign --verify --verbose=2 "$BIN"
+          if [ -n "$APPLE_ID" ] && [ -n "$APPLE_TEAM_ID" ] && [ -n "$APPLE_APP_PASSWORD" ]; then
+            ditto -c -k --keepParent "$BIN" "$RUNNER_TEMP/partscope-core.zip"
+            xcrun notarytool submit "$RUNNER_TEMP/partscope-core.zip" \
+              --apple-id "$APPLE_ID" \
+              --team-id "$APPLE_TEAM_ID" \
+              --password "$APPLE_APP_PASSWORD" \
+              --wait
+          fi
+          rm -f "$CERT_PATH" "$KEYCHAIN_PATH" "$RUNNER_TEMP/partscope-core.zip"
+
+      - name: Sign Windows binary (Authenticode)
+        if: runner.os == 'Windows'
+        env:
+          WINDOWS_CERT_PFX: ${{ secrets.WINDOWS_CERT_PFX }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERT_PFX)) {
+            Write-Host "WINDOWS_CERT_PFX not configured; skipping Authenticode signing."
+            exit 0
+          }
+          $certPath = Join-Path $env:RUNNER_TEMP "codesign.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX))
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
+            Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $signtool) { throw "signtool.exe not found" }
+          & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "partscope-core\target\release\${{ matrix.exe }}"
+          Remove-Item $certPath -Force
+
+      - name: Install extension dependencies
+        working-directory: extension
+        run: npm ci
+
+      - name: Package & validate platform .vsix
+        run: node extension/scripts/package-vsix.mjs --target ${{ matrix.target }} --skip-build
+
+      - name: Upload .vsix artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ matrix.target }}
+          path: "*.vsix"
+          if-no-files-found: error
+
+  build-vsix-universal:
+    name: Build universal fallback .vsix
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+
+      - name: Install extension dependencies
+        working-directory: extension
+        run: npm ci
+
+      - name: Package & validate universal fallback .vsix
+        run: node extension/scripts/package-vsix.mjs --universal
+
+      - name: Upload universal .vsix artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vsix-universal
+          path: "part-scope-*.vsix"
+          if-no-files-found: error
+
+  publish:
+    name: Publish to GitHub Release, VS Marketplace & Open VSX
+    needs: [build-vsix, build-vsix-universal]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+    if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish == 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List packaged .vsix files
+        run: ls -lh artifacts/*.vsix
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*.vsix
+          generate_release_notes: true
+
+      - name: Publish to VS Code Marketplace
+        env:
+          VSCE_TRUSTED_PUBLISHING: ${{ vars.VSCE_TRUSTED_PUBLISHING }}
+          VSCE_PAT: ${{ secrets.VSCE_PAT }}
+        run: |
+          if [ "$VSCE_TRUSTED_PUBLISHING" = "true" ]; then
+            # Single invocation: GitHub OIDC token can be exchanged only once per job.
+            npx --yes @vscode/vsce@^4.0.0 publish --oidc --skip-duplicate --packagePath artifacts/*.vsix
+          elif [ -n "$VSCE_PAT" ]; then
+            npx --yes @vscode/vsce@^4.0.0 publish --skip-duplicate -p "$VSCE_PAT" --packagePath artifacts/*.vsix
+          else
+            echo "Neither VSCE_TRUSTED_PUBLISHING=true nor VSCE_PAT is configured; skipping VS Code Marketplace publish."
+          fi
+
+      - name: Publish to Open VSX
+        env:
+          OVSX_TRUSTED_PUBLISHING: ${{ vars.OVSX_TRUSTED_PUBLISHING }}
+          OVSX_PAT: ${{ secrets.OVSX_PAT }}
+        run: |
+          if [ "$OVSX_TRUSTED_PUBLISHING" = "true" ]; then
+            for f in artifacts/*.vsix; do
+              npx --yes ovsx publish "$f" --trusted-publishing
+            done
+          elif [ -n "$OVSX_PAT" ]; then
+            for f in artifacts/*.vsix; do
+              npx --yes ovsx publish "$f" -p "$OVSX_PAT"
+            done
+          else
+            echo "Neither OVSX_TRUSTED_PUBLISHING=true nor OVSX_PAT is configured; skipping Open VSX publish."
+          fi

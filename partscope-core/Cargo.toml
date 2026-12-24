@@ -1,0 +1,15 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/proto",
+    "crates/meshio",
+    "crates/kernel",
+    "crates/render",
+    "crates/server",
+]
+
+[profile.release]
+lto = true
+strip = true
+codegen-units = 1
+opt-level = "z"

@@ -1,0 +1,10 @@
+/partscope-core/target/
+/spike-out/
+partscope-core/spike-out
+node_modules/
+extension/dist/
+extension/out-test/
+extension/bin/
+*.vsix
+.DS_Store
+PHASE0-REPORT.md

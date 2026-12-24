@@ -1,0 +1,34 @@
+# Exclude everything by default, then allowlist only runtime & legal artifacts
+**
+!package.json
+!README.md
+!LICENSE
+!CHANGELOG.md
+!THIRD_PARTY_NOTICES.md
+!COPYING.LESSER
+!COPYING
+!OCCT_LGPL_EXCEPTION.txt
+!icon.png
+
+# Compiled runtime bundles (exclude sourcemaps and test helpers)
+!dist/extension.js
+!dist/webview.js
+dist/*.map
+dist/test-*.mjs
+*.map
+
+# Staged native sidecar binary (populated by scripts/package-vsix.mjs)
+!bin/**
+
+# Belt-and-suspenders exclusions
+src/**
+webview/**
+test/**
+out-test/**
+scripts/**
+tsconfig*.json
+esbuild.mjs
+node_modules/**
+.vscode/**
+*.vsix
+.DS_Store
