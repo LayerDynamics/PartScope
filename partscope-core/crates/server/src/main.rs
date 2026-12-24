@@ -14,6 +14,7 @@ use partscope_render::{
 };
 use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
+#[cfg(unix)]
 use std::fs;
 use std::io::{self, Read, Write};
 #[cfg(unix)]

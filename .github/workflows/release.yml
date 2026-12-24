@@ -25,13 +25,13 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            os: macos-14
+            os: macos-15
             rust_triple: aarch64-apple-darwin
             exe: partscope-core
             cargo_args: ""
             install_linux_deps: false
           - target: darwin-x64
-            os: macos-13
+            os: macos-15-intel
             rust_triple: x86_64-apple-darwin
             exe: partscope-core
             cargo_args: ""
@@ -63,7 +63,7 @@ jobs:
             install_linux_deps: false
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Install Linux dependencies
         if: matrix.install_linux_deps
@@ -74,14 +74,14 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@stable
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
           cache: npm
           cache-dependency-path: extension/package-lock.json
 
       - name: Cache Cargo & OCCT release artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry/index
@@ -181,9 +181,9 @@ jobs:
     name: Build universal fallback .vsix
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
           cache: npm
@@ -212,9 +212,9 @@ jobs:
       id-token: write
     if: startsWith(github.ref, 'refs/tags/v') || github.event.inputs.publish == 'true'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v5
         with:
           node-version: "22"
 

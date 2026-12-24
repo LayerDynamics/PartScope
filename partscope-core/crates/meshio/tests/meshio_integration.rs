@@ -247,12 +247,20 @@ fn rejects_gltf_path_traversal_and_symlink_escape() {
         Err(MeshIoError::PathTraversal(_))
     ));
 
-    // 2. Absolute path rejected
-    let abs_uri = base.join("secret.bin").to_string_lossy().to_string();
+    // 2. Absolute path rejected (escape backslashes for JSON on Windows, plus forward-slash form)
+    let abs_raw = base.join("secret.bin").to_string_lossy().to_string();
+    let abs_json_escaped = abs_raw.replace('\\', "\\\\");
     let p_abs = inner.join("bad_abs.gltf");
-    fs::write(&p_abs, single_triangle_gltf_json(&abs_uri, bin.len())).unwrap();
+    fs::write(&p_abs, single_triangle_gltf_json(&abs_json_escaped, bin.len())).unwrap();
     assert!(matches!(
         load_mesh(&p_abs),
+        Err(MeshIoError::PathTraversal(_))
+    ));
+    let abs_slash = abs_raw.replace('\\', "/");
+    let p_abs_slash = inner.join("bad_abs_slash.gltf");
+    fs::write(&p_abs_slash, single_triangle_gltf_json(&abs_slash, bin.len())).unwrap();
+    assert!(matches!(
+        load_mesh(&p_abs_slash),
         Err(MeshIoError::PathTraversal(_))
     ));
 

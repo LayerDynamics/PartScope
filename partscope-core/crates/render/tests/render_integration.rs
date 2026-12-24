@@ -5,6 +5,15 @@ use partscope_render::{
 };
 use std::fs;
 use std::path::PathBuf;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+
+fn shared_renderer() -> MutexGuard<'static, HeadlessRenderer> {
+    static RENDERER: OnceLock<Mutex<HeadlessRenderer>> = OnceLock::new();
+    RENDERER
+        .get_or_init(|| Mutex::new(HeadlessRenderer::new().expect("acquire wgpu adapter")))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
 
 fn make_box_mesh(origin: [f64; 3], size: [f64; 3], color: [f32; 3]) -> (
     Vec<[f64; 3]>,
@@ -106,7 +115,7 @@ fn camera_projects_rebased_bbox_inside_ndc_clip_volume() {
 
 #[test]
 fn empty_mesh_returns_empty_mesh_error() {
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let (png, jpg) = temp_out("empty");
     let res = renderer.render_to_files(
         RenderInput {
@@ -126,7 +135,7 @@ fn empty_mesh_returns_empty_mesh_error() {
 
 #[test]
 fn renders_valid_png_and_jpeg_with_shaded_faces_and_crisp_edges() {
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let (pos, nrm, idx, col, edges) =
         make_box_mesh([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], [0.29, 0.56, 0.85]);
     let (png, jpg) = temp_out("shaded_box");
@@ -180,7 +189,7 @@ fn renders_valid_png_and_jpeg_with_shaded_faces_and_crisp_edges() {
 
 #[test]
 fn renders_multi_part_distinct_colors_accurately() {
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let (mut pos, mut nrm, mut idx, mut col, mut edges) =
         make_box_mesh([0.0, 0.0, 0.0], [50.0, 40.0, 15.0], [0.29, 0.56, 0.85]);
     let (pos2, nrm2, idx2, col2, edges2) =
@@ -218,7 +227,7 @@ fn renders_multi_part_distinct_colors_accurately() {
 
 #[test]
 fn far_from_origin_renders_identically_to_origin_centered() {
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let (p1, n1, i1, c1, e1) = make_box_mesh([0.0, 0.0, 0.0], [50.0, 30.0, 20.0], [0.6, 0.35, 0.7]);
     let (p2, n2, i2, c2, e2) =
         make_box_mesh([50000.0, -25000.0, 10000.0], [50.0, 30.0, 20.0], [0.6, 0.35, 0.7]);
@@ -272,7 +281,7 @@ fn far_from_origin_renders_identically_to_origin_centered() {
 
 #[test]
 fn double_sided_open_shell_renders_visible_pixels_regardless_of_winding() {
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let pos = vec![
         [0.0, 0.0, 0.0],
         [40.0, 0.0, 0.0],
@@ -316,7 +325,7 @@ fn double_sided_open_shell_renders_visible_pixels_regardless_of_winding() {
 
 #[test]
 fn depth_bias_prevents_occluded_back_edges_bleeding_through_front_faces() {
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let (pos, nrm, idx, col, edges) =
         make_box_mesh([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], [0.29, 0.56, 0.85]);
     let w = 640u32;
@@ -374,7 +383,7 @@ fn depth_bias_prevents_occluded_back_edges_bleeding_through_front_faces() {
 fn interactive_viewport_modes_camera_grid_and_point_cloud() {
     use partscope_render::{EncodedFormat, RenderMode, RenderQuality, SceneUpload, Viewport};
 
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let (pos, nrm, idx, col, edges) =
         make_box_mesh([0.0, 0.0, 0.0], [40.0, 30.0, 20.0], [0.29, 0.56, 0.85]);
     let scene = renderer
@@ -410,8 +419,8 @@ fn interactive_viewport_modes_camera_grid_and_point_cloud() {
         .render_viewport_frame(&scene, &mut vp, RenderQuality::Settled, 0.75)
         .unwrap();
     let img_wf = image::load_from_memory(&wf.bytes).unwrap().to_rgba8();
-    let blue_edges = img_edges.pixels().filter(|p| p[2] > p[0].saturating_add(20)).count();
-    let blue_wf = img_wf.pixels().filter(|p| p[2] > p[0].saturating_add(20)).count();
+    let blue_edges = img_edges.pixels().filter(|p| p[2] > p[0].saturating_add(40) && p[2] > 140).count();
+    let blue_wf = img_wf.pixels().filter(|p| p[2] > p[0].saturating_add(40) && p[2] > 140).count();
     assert!(blue_edges > 10000 && blue_wf < 500, "edges={blue_edges} wf={blue_wf}");
 
     // 3. X-Ray shows background blended through faces (distinct from opaque Shaded)
@@ -466,7 +475,7 @@ fn interactive_viewport_modes_camera_grid_and_point_cloud() {
 fn snapshot_edge_dims_relative_path_and_nan_sanitization() {
     use partscope_render::{CameraState, RenderMode, SceneUpload};
 
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let (pos, nrm, idx, col, edges) =
         make_box_mesh([0.0, 0.0, 0.0], [20.0, 20.0, 20.0], [0.3, 0.6, 0.9]);
     let scene = renderer
@@ -558,7 +567,7 @@ fn snapshot_edge_dims_relative_path_and_nan_sanitization() {
 fn multi_node_visibility_isolate_and_opacity_pixel_diffs() {
     use partscope_render::{NodeUpload, RenderMode, RenderQuality, Viewport};
 
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     // Left red cube (node 1) and right blue cube (node 2), well separated.
     let (p1, n1, i1, c1, e1) = make_box_mesh([-40.0, 0.0, 0.0], [20.0, 20.0, 20.0], [0.90, 0.15, 0.15]);
     let (p2, n2, i2, c2, e2) = make_box_mesh([20.0, 0.0, 0.0], [20.0, 20.0, 20.0], [0.15, 0.30, 0.92]);
@@ -669,7 +678,7 @@ fn multi_node_visibility_isolate_and_opacity_pixel_diffs() {
 fn deduplicated_alpha_slots_render_100_opaque_plus_distinct_translucent_nodes() {
     use partscope_render::{NodeUpload, RenderMode, RenderQuality, Viewport};
 
-    let renderer = HeadlessRenderer::new().expect("acquire wgpu adapter");
+    let renderer = shared_renderer();
     let mut meshes = Vec::new();
     for i in 0..100 {
         let x = (i % 10) as f64 * 12.0;
