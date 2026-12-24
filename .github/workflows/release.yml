@@ -25,7 +25,7 @@ jobs:
       matrix:
         include:
           - target: darwin-arm64
-            os: macos-15
+            os: macos-15-intel
             rust_triple: aarch64-apple-darwin
             exe: partscope-core
             cargo_args: ""
@@ -73,6 +73,8 @@ jobs:
             libvulkan-dev mesa-vulkan-drivers libfontconfig1-dev pkg-config unzip
 
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_triple }}
 
       - uses: actions/setup-node@v5
         with:
@@ -88,20 +90,20 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
             partscope-core/target/occt-*
-            partscope-core/target/release/deps
-            partscope-core/target/release/build
+            partscope-core/target/${{ matrix.rust_triple }}/release/deps
+            partscope-core/target/${{ matrix.rust_triple }}/release/build
           key: cargo-release-${{ matrix.target }}-${{ hashFiles('partscope-core/Cargo.lock') }}-${{ matrix.cargo_args }}
           restore-keys: |
             cargo-release-${{ matrix.target }}-
 
       - name: Build release sidecar (partscope-core only)
         working-directory: partscope-core
-        run: cargo build --release --locked -p partscope-server --bin partscope-core ${{ matrix.cargo_args }}
+        run: cargo build --release --locked --target ${{ matrix.rust_triple }} -p partscope-server --bin partscope-core ${{ matrix.cargo_args }}
 
       - name: Audit dynamic library dependencies (Linux / macOS)
         if: runner.os != 'Windows'
         run: |
-          BIN="partscope-core/target/release/${{ matrix.exe }}"
+          BIN="partscope-core/target/${{ matrix.rust_triple }}/release/${{ matrix.exe }}"
           if [ "${{ runner.os }}" = "macOS" ]; then
             otool -L "$BIN"
           else
@@ -121,7 +123,7 @@ jobs:
             echo "MACOS_CERT_P12 not configured; skipping macOS signing."
             exit 0
           fi
-          BIN="partscope-core/target/release/${{ matrix.exe }}"
+          BIN="partscope-core/target/${{ matrix.rust_triple }}/release/${{ matrix.exe }}"
           KEYCHAIN_PATH="$RUNNER_TEMP/build.keychain-db"
           CERT_PATH="$RUNNER_TEMP/cert.p12"
           echo "$MACOS_CERT_P12" | base64 --decode > "$CERT_PATH"
@@ -160,7 +162,7 @@ jobs:
           $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" |
             Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
           if (-not $signtool) { throw "signtool.exe not found" }
-          & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "partscope-core\target\release\${{ matrix.exe }}"
+          & $signtool sign /f $certPath /p $env:WINDOWS_CERT_PASSWORD /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 "partscope-core\target\${{ matrix.rust_triple }}\release\${{ matrix.exe }}"
           Remove-Item $certPath -Force
 
       - name: Install extension dependencies
