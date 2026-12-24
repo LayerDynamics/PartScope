@@ -1,21 +1,14 @@
-# PartScope — VS Code / AGY-IDE CAD & 3D Geometry Viewer Extension
-## Project Specification v0.4 (native-kernel + native offscreen renderer)
-
-**Status Banner (v0.4 Phase 1 MVP Reconciliation):**
-This specification describes the full PartScope architecture across Phases 0–4. In the current `v0.4.0` Phase 1 MVP codebase, some Phase 2–4 items listed below are **planned** rather than shipped:
-- **Shipped (Phase 1 MVP):** `crates/{proto,meshio,kernel,render,server,spike}`; socket/pipe IPC + `Hello`/`Open`/`Close`/`CreateViewport`/`ResizeViewport`/`CameraInput`/`SetRenderState`/`SaveSnapshot`/`DestroyViewport`/`FrameAck`/`Cancel`; `OgeomKernel` primary routing + `CadrumKernel` binary-`.brep`/OCCT fallback; single-threaded synchronous `wgpu` offscreen rendering (`Png`/`Jpeg`); thin zero-WebGL 2D `<canvas>` + toolbar webview; `vscode.workspace.fs` remote cache.
-- **Planned (Phases 2–4):** `crates/{tess,section,measure}`; Rayon async readback/encode ring & `is_software` auto-downscale; generated Rust→TS protocol schema; `webview/overlay.ts`; `AddFile`/`RemoveFile`/`Retessellate`/`SetSection`/`Pick`/`Measure`/`Props`; `Webp` frame encoding; live `partScope.units` / `partScope.upAxis` consumption; multi-node visibility/opacity/isolate/`show_construction` in `SetRenderState`; macOS/Windows code signing and registry publication.
+# PartScope v0.4 design specification
 
 ## 1. Overview
 
-PartScope is a VS Code / AGY-IDE extension that opens common 3D geometry files as a read-only custom editor. **v0.2** moved all parsing, B-Rep import, tessellation, section capping, and measurement into a local **native sidecar process** (`partscope-core`, Rust). **v0.3** tightened the protocol, IPC transport, lifecycle recovery, licensing, and registry requirements. **v0.4** moves 3D rendering itself into `partscope-core` via a **headless offscreen `wgpu` renderer** (Metal / DX12 / Vulkan + software fallback), reducing the webview to a zero-WebGL 2D `<canvas>` + HTML/SVG HUD that forwards input and paints streamed frames. The extension runs UI-first (`extensionKind: ["ui", "workspace"]`) so Remote-SSH and Dev Containers still render on the user's local GPU with zero SSH drag latency.
+PartScope opens CAD files and meshes in a read-only VS Code editor. The Rust process, `partscope-core`, imports the model, tessellates surfaces and renders frames with wgpu. The webview sends camera input and displays the frames on a 2D canvas.
 
-Design principles:
-- Native speed and native memory ceiling for both geometry *and* rendering (handles large assemblies without browser GPU/heap limits).
-- No multi-MB WASM download; kernel and renderer ship inside the platform-specific `.vsix`.
-- Fully offline. No network access at runtime. No file leaves the machine.
-- Single rendering codebase (`wgpu`) across desktop, Remote-SSH, Dev Containers, and headless hosts.
-- Kernel is swappable behind a stable trait (see 4.3), so OCCT-based and pure-Rust backends can coexist.
+Version 0.4.0 supports multiple files per scene, an assembly tree, visibility and opacity controls, and approximate part properties. See the [viewer guide](extension/README.md) for available controls.
+
+This document also describes proposed features. Section planes, interactive measurements, generated protocol bindings and WebP frames are design targets. The [Rust protocol](partscope-core/crates/proto/src/lib.rs) defines the messages the server currently accepts.
+
+Platform packages include the renderer. Local files work offline. For a remote workspace, PartScope prefers the local extension host and copies model data through the VS Code file system API.
 
 ## 2. Goals & Non-Goals
 
@@ -69,11 +62,11 @@ All extension matching is case-insensitive (Windows CAD tools commonly emit `.ST
 └───────────────────────────────────────────────────────────────────────────┘
 ```
 
-The sidecar is spawned once per window on the **UI host** (`extensionKind: ["ui", "workspace"]`) and serves all open editors. For local `file://` URIs it receives `uri.fsPath` directly (zero copy). For remote `vscode-remote://` URIs, `CadDocument` stages the file into a bounded local LRU cache via `vscode.workspace.fs` (see 4.2).
+The sidecar is spawned once per window on the **UI host** (`extensionKind: ["ui", "workspace"]`) and serves all open editors. For local `file://` URIs it receives `uri.fsPath` directly. For remote `vscode-remote://` URIs, `CadDocument` stages the file into a bounded local LRU cache via `vscode.workspace.fs` (see 4.2).
 
 IPC is never network-bound: `partscope-core` communicates over a **Unix domain socket (macOS/Linux) or Windows named pipe** created per window. Raw `stdio` is intentionally avoided as the primary transport because OCCT C++ internals and dependencies occasionally write diagnostics directly to `stdout` (`std::cout`/`printf`), which would corrupt a length-prefixed binary stream. Keeping IPC on a socket/pipe also leaves `stdout`/`stderr` clean for structured sidecar logging. (If a socket/pipe cannot be created, a fallback mode may redirect `fd 1` → `stderr` at startup and speak the protocol over a dedicated duplicated fd.)
 
-v1 streams encoded image frames over the existing socket/pipe → `webview.postMessage` path (zero network ports opened). If profiling later shows Node Extension Host IPC bottlenecking 4K 60 fps dragging, an optional **localhost-only, token-authenticated WebSocket fast-path** (`127.0.0.1` + CSP `connect-src`) can bypass the Extension Host for frame bytes without changing the renderer or protocol semantics.
+v1 streams encoded image frames over the existing socket/pipe → `webview.postMessage` path without opening a TCP port. If profiling later shows Node Extension Host IPC bottlenecking 4K 60 fps dragging, an optional **localhost-only, token-authenticated WebSocket fast-path** (`127.0.0.1` + CSP `connect-src`) can bypass the Extension Host for frame bytes without changing the renderer or protocol semantics.
 
 **Crash isolation:** Because one sidecar serves every open tab in a window, a crash (e.g., an OCCT segfault or OOM on a malformed file) tears down all active scenes. The supervisor automatically restarts the sidecar, re-`Open`s all healthy `CadDocument`s, and recreates their viewports, while tracking a per-file crash counter (poison-file circuit breaker) so a repeatedly crashing file is quarantined with an error banner rather than triggering an infinite restart loop.
 
@@ -88,9 +81,9 @@ A native OS window surface cannot be embedded inside a VS Code webview, and main
 
 **Remote-SSH / Dev Containers / WSL fallback (`extensionKind: ["ui", "workspace"]`):**
 Running `partscope-core` on a GPU-less remote SSH server or dev container would force slow CPU rasterization *and* add SSH network round-trip latency to every mouse drag. Running **UI-first** avoids both problems while keeping a single `wgpu` renderer codebase:
-1. Local `file://` URIs pass `uri.fsPath` straight to local `partscope-core` (zero copy).
+1. Local `file://` URIs pass `uri.fsPath` straight to local `partscope-core`.
 2. Remote `vscode-remote://` URIs are checked via `vscode.workspace.fs.stat(uri)` (`mtime` + `size`) against a bounded LRU temp cache at `context.globalStorageUri/remote-cache/`. On miss or change, `CadDocument` fetches the bytes **once** via `vscode.workspace.fs.readFile(uri)` (with progress notification, cancellation, and a configurable `partScope.maxRemoteFileMB` prompt/cap, default `250`), stages confined `.gltf` `.bin` siblings into the same directory, and hands the local cached path to local `partscope-core`.
-3. Result: **100% local GPU rendering, 0 ms SSH drag latency**, and compatibility with minimal / Alpine / ARM64 containers where a Linux OCCT binary would not run.
+3. After staging, the local renderer can process camera input without a network round trip for each frame.
 4. Keeping `"workspace"` as the second preference still allows workspace-side fallback if a host forces remote execution (or a user overrides `remote.extensionKind` for huge files sitting on a GPU-equipped remote workstation).
 
 **GPU-less / headless fallback (local VMs, VDI, RDP, forced workspace mode):**
@@ -105,7 +98,7 @@ When no hardware GPU is available, `wgpu` automatically selects a software adapt
 
 **Crisp vector HUD overlay:** The sidecar projects 3D measurement anchor points, hover callouts, and axis-triad orientation to 2D screen coordinates (`overlay_labels`), so text like `Ø 12.00 mm` renders as crisp HTML/SVG over the `<canvas>` even during lossy interactive drags.
 
-**Tab-switch lifecycle:** Because each tab is a plain 2D `<canvas>` with **zero WebGL contexts**, Chromium's ~8–16 WebGL context cap is eliminated completely. Still do **not** set `retainContextWhenHidden: true`; persist camera pose, view mode, section plane, and node visibility via `vscode.setState()`, destroy the sidecar viewport when hidden (`DestroyViewport`), and recreate/repaint 1 frame immediately from the GPU-resident scene when the tab becomes visible again.
+**Tab lifecycle.** The webview uses a 2D canvas. When VS Code hides a tab, the design calls for saving view state with `vscode.setState()`, releasing the viewport with `DestroyViewport` and requesting a new frame when the tab returns.
 
 **Coordinate system & precision:**
 - Canonical up-axis is **Z-up** for CAD formats, with a user Y-up toggle (honouring `partScope.upAxis`).
@@ -126,9 +119,9 @@ When no hardware GPU is available, `wgpu` automatically selects a software adapt
 
 **Licensing distinction:** OCCT is licensed under `LGPL-2.1` **with the Open CASCADE Exception 1.0** (`OCCT_LGPL_EXCEPTION.txt`), which **only** permits incorporating material from OCCT *header files* (including CDL generic classes) into object code with prominent notice — it does **not** waive LGPL-2.1 Section 6 relinking requirements for statically linked `.a`/`.lib` archives. `ogeom` is licensed under `LGPL-2.1-only` **without** the OCCT exception, which likewise carries LGPL Section 6 obligations for static linking. PartScope itself ships as free, open-source software under the **MIT** license for original code (`extension/` + PartScope-authored Rust crates), isolated via local IPC from the `partscope-core` sidecar binary. Combined `.vsix` packages declare mixed licensing (`MIT AND LGPL-2.1-only`) and bundle verbatim `COPYING.LESSER`, `COPYING`, `OCCT_LGPL_EXCEPTION.txt`, and `THIRD_PARTY_NOTICES.md` (with OCCT attribution, §6(a) source pointer, §6(b) 3-year written source offer, and relink instructions with pinned `Cargo.lock`). MIT is compatible with both OCCT (`LGPL-2.1 + Exception`) and `ogeom` (`LGPL-2.1-only`), unlike Apache-2.0, which is not compatible with `LGPL-2.1-only`.
 
-**Kernel routing (actual Phase 0/1 outcome vs. original spike recommendation):** Per `PHASE0-REPORT.md`, `cadrum 0.9.3` failed 2.5 of the 4 exit criteria (flat solids only, drops open shells, omits source STEP unit, no IGES), while `ogeom 0.27.0` passed all 4 capabilities in pure Rust. Consequently, **`unified.rs` routes STEP, IGES, and ASCII-BREP to `OgeomKernel` first**, using **`CadrumKernel` (OCCT 8.0.2)** for binary `BinTools` `.brep` files and as an OCCT fallback on targets with the default `cadrum` feature enabled (`win32-arm64` ships with `--no-default-features --features ogeom` because `cadrum 0.9.3` has no prebuilt OCCT archive for `aarch64-pc-windows-msvc`).
+The [kernel router](partscope-core/crates/kernel/src/unified.rs) uses ogeom for STEP, IGES and ASCII BREP. Builds with cadrum use OCCT for binary BREP and as a STEP fallback. The Windows ARM64 build omits cadrum because the required OCCT archive is unavailable.
 
-**Original Phase 0 exit criteria (evaluated in `PHASE0-REPORT.md`):** Before committing to `cadrum`, Phase 0 evaluated all four viewer-critical capabilities on the golden corpus:
+The [kernel integration tests](partscope-core/crates/kernel/tests/) cover the following import requirements.
 1. **XCAF STEP assembly trees:** nested product names, occurrence/instance transforms, and per-part / per-face colors (not a flattened list of solids).
 2. **Non-solid / open-shell STEP files:** sheet bodies, open shells, and construction planes/axes are imported or flagged cleanly rather than rejected or silently dropped.
 3. **Indexed buffers & B-Rep topology:** raw triangle buffers with per-triangle `face_id` and curve-sampled B-Rep edge polylines with `edge_id` (not only opaque `.glb`/`.stl` exports).
@@ -277,7 +270,7 @@ enum PickRef {
 
 On non-B-Rep mesh formats (STL/OBJ/PLY/3MF/glTF), `face_id` maps to the triangle index (or optional coplanar face group) and picking snaps to mesh vertices/edges/triangles so measurement works uniformly across all formats.
 
-**Extension Host ↔ Webview transfer:** VS Code's `Webview.postMessage(message: any): Thenable<boolean>` does **not** accept a browser zero-copy `transfer` list and crosses process boundaries. Because `Frame.data` carries **encoded 80–250 KB image payloads** (never raw 11 MB RGBA buffers or multi-MB geometry) with `FrameAck` backpressure and drops to `0 B/s` when idle, native `ArrayBuffer`/`Uint8Array` messaging stays light. The webview decodes off the main thread via `createImageBitmap(new Blob([bytes]))` and blits with `ctx.drawImage()`. Do not assume sender buffers are detached. If profiling shows Node IPC overhead during 4K 60 fps dragging, enable the optional token-authenticated `127.0.0.1` WebSocket fast-path.
+**Frame delivery.** The extension sends encoded images through `Webview.postMessage`. This API crosses a process boundary, so the sender cannot assume that transferring an image detaches its buffer. The webview decodes each image with `createImageBitmap` and paints it with `drawImage`. Frame acknowledgments limit how many images can be in flight.
 
 ### 4.7 Webview components
 
@@ -319,83 +312,19 @@ No 3D rendering, mesh parsing, or measurement logic runs in the webview.
 - Theme-aware UI, status-bar stats + GPU/SW adapter indicator, file icons
 - Settings: `partScope.units`, `partScope.tessellation`, `partScope.showGrid`, `partScope.upAxis`, `partScope.interactiveScale`, `partScope.maxRemoteFileMB`, `partScope.sidecarPath`
 
-## 6. Packaging & Distribution
+## 6. Packaging and distribution
 
-- Build per-target sidecars: `win32-x64`, `win32-arm64`, `linux-x64`, `linux-arm64`, `darwin-x64`, `darwin-arm64`.
-- Publish **platform-specific `.vsix`** files (`vsce package --target <t>`) so each user downloads only their binary.
-- **AGY-IDE (Google Antigravity IDE) & Open VSX requirements:**
-  - Antigravity IDE is built on VS Code and uses **Open VSX (`open-vsx.org`)** by default (shared with Cursor and VSCodium).
-  - Publish platform-specific `.vsix` targets via `ovsx publish <file.vsix> -p <token>` under a verified Open VSX publisher namespace; `package.json` must declare valid `publisher`, `license` (`"MIT AND LGPL-2.1-only"` for the combined `.vsix`), `engines.vscode`, README, and icon.
-  - **Registry size limits:** Open VSX's default `.vsix` limit is **256 MB** (`ovsx` checks the limit returned by `/api/version` locally before upload), and Visual Studio Marketplace allows up to **100 MB** per VS Code extension `.vsix` (the commonly cited 25 MB limit applies to Azure DevOps extensions). `wgpu` uses system graphics APIs (Metal / DX12 / Vulkan loader) with small binary overhead; combined with `cadrum`'s ~33 MB prebuilt static OCCT archive, a stripped, ZIP-compressed per-target `.vsix` should land around **~15–40 MB**. Measure actual `.vsix` size in Phase 0; only request an exception via `vsmarketplace@microsoft.com` if a target exceeds 100 MB.
-  - **Host compatibility:** Rely strictly on public VS Code Extension APIs (no proprietary/proposed Microsoft-only APIs) and host-agnostic webview CSP rules. Manual sideloading (*"Install from VSIX..."*) remains available as a fallback in Antigravity IDE.
-- **Build matrix:** Use **native GitHub Actions runners** for the 6 targets (`ubuntu-latest`, `ubuntu-24.04-arm`, `macos-14`, `macos-13`/universal, `windows-latest`, `windows-11-arm`) with caching. Cross-compiling static C++ OCCT via `cross`/`cargo-zigbuild` is brittle; reserve `cargo-zigbuild` for pure-Rust backends only.
-- Static link OCCT (Option A) to avoid system library dependencies; sign/notarize macOS and Windows binaries.
+The [release workflow](.github/workflows/release.yml) builds native packages for Apple silicon, Linux x64 and ARM64, and Windows x64 and ARM64. The universal fallback has no executable. It uses `partScope.sidecarPath`.
 
-## 7. Package manifest (excerpt)
+The [packaging script](extension/scripts/package-vsix.mjs) stages the target executable, builds the VSIX and checks its contents. The [release validator](extension/scripts/check-release.py) checks the package set before the Marketplace and Open VSX jobs run independently. A successful upload can still require registry review before users can install the extension.
 
-```json
-{
-  "name": "part-scope",
-  "displayName": "PartScope",
-  "publisher": "<open-vsx-namespace>",
-  "license": "MIT AND LGPL-2.1-only",
-  "version": "0.4.0",
-  "engines": { "vscode": "^1.90.0" },
-  "extensionKind": ["ui", "workspace"],
-  "contributes": {
-    "customEditors": [
-      {
-        "viewType": "partScope.cadEditor",
-        "displayName": "PartScope",
-        "priority": "default",
-        "selector": [
-          {"filenamePattern": "*.[sS][tT][lL]"},
-          {"filenamePattern": "*.[sS][tT][eE][pP]"}, {"filenamePattern": "*.[sS][tT][pP]"},
-          {"filenamePattern": "*.[iI][gG][eE][sS]"}, {"filenamePattern": "*.[iI][gG][sS]"},
-          {"filenamePattern": "*.[bB][rR][eE][pP]"}, {"filenamePattern": "*.[bB][rR][pP]"},
-          {"filenamePattern": "*.3[mM][fF]"},
-          {"filenamePattern": "*.[gG][lL][bB]"}
-        ]
-      },
-      {
-        "viewType": "partScope.meshTextEditor",
-        "displayName": "PartScope (3D Preview)",
-        "priority": "default",
-        "selector": [
-          {"filenamePattern": "*.[gG][lL][tT][fF]"},
-          {"filenamePattern": "*.[oO][bB][jJ]"},
-          {"filenamePattern": "*.[pP][lL][yY]"}
-        ]
-      }
-    ],
-    "commands": [
-      {"command": "partScope.openModel", "title": "Open 3D Model", "category": "PartScope"},
-      {"command": "partScope.addFile", "title": "Add File to Scene", "category": "PartScope"},
-      {"command": "partScope.removeFile", "title": "Remove File from Scene", "category": "PartScope"},
-      {"command": "partScope.saveSnapshot", "title": "Save Snapshot", "category": "PartScope"}
-    ],
-    "configuration": {
-      "title": "PartScope",
-      "properties": {
-        "partScope.units": {"type": "string", "enum": ["mm", "inch"], "default": "mm"},
-        "partScope.tessellation": {"type": "string", "enum": ["draft", "normal", "fine"], "default": "normal"},
-        "partScope.showGrid": {"type": "boolean", "default": true},
-        "partScope.upAxis": {"type": "string", "enum": ["auto", "z", "y"], "default": "auto"},
-        "partScope.interactiveScale": {"type": "number", "minimum": 0.25, "maximum": 1.0, "default": 0.75},
-        "partScope.maxRemoteFileMB": {"type": "number", "minimum": 10, "default": 250},
-        "partScope.sidecarPath": {"type": "string", "default": ""}
-      }
-    }
-  }
-}
-```
+## 7. Editor registration
 
-- `activationEvents` is intentionally omitted: since VS Code 1.74, `onCustomEditor` and command activation events are auto-generated from `contributes` (listing them explicitly triggers a `vsce` warning).
-- `extensionKind: ["ui", "workspace"]` runs the sidecar on the user's **local UI host** so Remote-SSH, Dev Containers, and WSL get local GPU rendering and 0 ms drag latency via `vscode.workspace.fs` caching, while still permitting workspace-side fallback if a host requires it.
-- Case-insensitive glob classes handle uppercase CAD extensions on Linux/macOS case-sensitive filesystems.
-- **Two `viewType`s (no text-editor hijacking):** VS Code applies `priority` per `customEditors` entry, not per selector. Both entries route to the same `CadEditorProvider`: binary/CAD formats open directly in PartScope (`"priority": "default"`), while text-editable formats (`.gltf`, `.obj`, `.ply`) keep opening in the normal text editor on double-click and open in PartScope via Default editor or `PartScope: Open 3D Model` (`"priority": "default"`).
+The [extension manifest](extension/package.json) defines file patterns, commands and settings. Both custom editors use PartScope by default. Users can reopen text formats such as OBJ in the text editor. The selectors match uppercase and lowercase extensions on case-sensitive filesystems.
 
-## 8. Roadmap
+## 8. Original development roadmap
+
+The estimates below reflect the original plan. Refer to the [changelog](extension/CHANGELOG.md) for delivered features.
 
 | Phase | Weeks | Deliverables |
 |---|---|---|
@@ -413,7 +342,7 @@ No 3D rendering, mesh parsing, or measurement logic runs in the webview.
 | Frame streaming latency & Extension Host IPC load | Event-driven (`0 fps` idle), input coalescing, `FrameAck` 1–2 frames in-flight cap, progressive JPEG/WebP (~80–250 KB); optional token-auth localhost WebSocket fast-path if profiling warrants |
 | Blurry CAD edges under lossy interactive encoding | Settle to full-HiDPI **4× MSAA** lossless PNG/WebP 100–150 ms after input stops; crisp SVG HUD overlay for dimension text |
 | GPU-to-CPU readback stalls | Double/triple-buffered async `wgpu::Buffer` (`MAP_READ`) staging ring + Rayon worker-thread encoding |
-| Remote-SSH / Dev Containers (no GPU + SSH drag lag) | `extensionKind: ["ui", "workspace"]` runs `partscope-core` locally on the user's GPU with 0 ms drag latency; `vscode.workspace.fs` stages remote files once into a bounded LRU cache (`maxRemoteFileMB` prompt/cap + progress/cancel) |
+| Remote workspace latency | Prefer the local extension host and stage files through `vscode.workspace.fs`. Use a software adapter when a GPU is unavailable. |
 | GPU-less hosts (local VMs, VDI, RDP, forced workspace mode) | `wgpu` automatic software adapter fallback (WARP / Lavapipe), lowered interactive scale/FPS cap, `SW` indicator in status bar |
 | `cadrum` lacks XCAF trees, open-shell import, or `face_id`/edge access | Gate commitment on Phase 0's 4 exit criteria (Section 4.3); keep `Kernel` trait swappable (`opencascade-rs` / `ogeom`) |
 | OCCT `stdout` output corrupting binary framing | Use Unix domain socket / Windows named pipe (fallback: redirect `fd 1` → `stderr` + duplicated IPC fd) |
@@ -421,7 +350,7 @@ No 3D rendering, mesh parsing, or measurement logic runs in the webview.
 | Binary size & Marketplace 100 MB limit | Strip symbols + LTO; `wgpu` adds minimal overhead over system APIs; `cadrum`'s ~33 MB prebuilt OCCT archive should compress to ~15–40 MB in a per-target `.vsix`. Measure in Phase 0; only request a Marketplace exception if a target exceeds 100 MB |
 | Marketplace / AGY-IDE policy on bundled binaries | Open VSX (AGY-IDE / Cursor / VSCodium default) allows 256 MB with platform-specific targets via `ovsx`; VS Marketplace allows 100 MB per `.vsix` (request an exception via `vsmarketplace@microsoft.com` only if exceeded). Keep `partScope.sidecarPath` and manual *"Install from VSIX..."* as fallbacks |
 | IGES coverage gaps in some backends | Run `ogeom`/OCCT side-by-side; golden tests; per-format backend routing |
-| Pure-Rust kernels are young | Route STEP/IGES/ASCII-BREP through `OgeomKernel` first (verified in `PHASE0-REPORT.md`), backed by `CadrumKernel` (OCCT 8.0.2) fallback on targets with prebuilt OCCT; keep `Kernel` trait swappable |
+| Import differences between kernels | Keep the kernel interface independent of the backend and compare geometry against the [sample files](test-corpus/). |
 | Single-sidecar crash blast radius / poison files | Supervisor restart + auto re-`Open` healthy docs and recreate viewports + per-file crash-count circuit breaker; per-request timeout, cancellation, memory ceiling |
 | `.gltf` external `.bin` path traversal (local & remote) | Canonicalize resolved paths and reject anything outside the `.gltf` parent directory (including symlink escapes) for both local loads and remote sibling staging |
 | `f64` → `f32` precision jitter far from origin | Keep `f64` in sidecar; render camera-relative / origin-rebased `f32` matrices in `wgpu` |
@@ -439,17 +368,10 @@ No 3D rendering, mesh parsing, or measurement logic runs in the webview.
 - Extension lifecycle tests: uppercase extensions (`.STEP`, `.STL`, `.IGS`), tab-switch viewport destroy/recreate via `vscode.setState()`, and poison-file crash-recovery circuit breaker.
 - Protocol round-trip tests generated from the shared schema, including `Hello` version-mismatch rejection.
 
-## 11. Decisions & Open Questions
+## 11. Design decisions
 
-### Settled
-1. **Offline bundled `.vsix` vs. download-on-first-use:** Ship bundled platform `.vsix` files as primary to honour the *"fully offline"* principle (~15–40 MB expected from stripped `cadrum` + `wgpu`, fitting comfortably under both Open VSX's 256 MB and VS Marketplace's 100 MB limits). Measure actual `.vsix` size in Phase 0; only contact `vsmarketplace@microsoft.com` if a target exceeds 100 MB. Keep `partScope.sidecarPath` as the escape hatch rather than defaulting to runtime downloads.
-2. **Section plane scope in v1:** Ship axis-aligned section planes (X/Y/Z + flip + offset) in v1 UI; the protocol already carries a general plane `[f64; 4]` so arbitrary-angle gizmos can follow without protocol churn.
-3. **`build123d` / CadQuery live-link:** Out of v1 core — debounced file-watcher reload covers the export-on-save workflow cleanly without coupling PartScope to user Python environments or execution security.
-4. **License:** Original PartScope code is **MIT**; combined `.vsix` packages declare **`MIT AND LGPL-2.1-only`** to accurately reflect the statically linked `ogeom 0.27.0` (`LGPL-2.1-only`) and Open CASCADE Technology `8.0.2` (`LGPL-2.1` + `OCCT-exception-1.0`, header-inclusion exception only — not a static relinking waiver). Bundle verbatim `COPYING.LESSER`, `COPYING`, `OCCT_LGPL_EXCEPTION.txt`, `THIRD_PARTY_NOTICES.md` (§6(a) source pointer, §6(b) 3-year written offer, and relink instructions with pinned `Cargo.lock`) in every `.vsix` and the repository.
-5. **AGY-IDE distribution:** Publish platform-specific `.vsix` packages to **Open VSX** via `ovsx` (Antigravity IDE's default registry, 256 MB limit), stick to public VS Code APIs and host-agnostic CSP, and publish separately to VS Code Marketplace (100 MB limit; request an exception only if a target exceeds it).
-6. **No text-editor hijacking:** Two `customEditors` entries routed to the same `CadEditorProvider` — `partScope.cadEditor` (`"priority": "default"`) for CAD/binary formats, and `partScope.meshTextEditor` (`"priority": "default"`) for `.gltf`, `.obj`, and `.ply`.
-7. **Native offscreen `wgpu` renderer (v0.4):** Render all 3D geometry offscreen in `partscope-core` via `wgpu` (Metal / DX12 / Vulkan) with async `MAP_READ` staging ring, event-driven progressive interactive JPEG/WebP → settled lossless 4× MSAA frames, and a thin zero-WebGL 2D `<canvas>` + SVG HUD webview. Keep an optional token-auth localhost WebSocket fast-path in reserve only if profiling shows Extension Host IPC limiting 4K 60 fps dragging.
-8. **Remote-SSH / Dev Containers & GPU-less fallback (v0.4):** Set `extensionKind: ["ui", "workspace"]` so remote workspaces stage files once via `vscode.workspace.fs` into a bounded local LRU cache and render on the user's **local GPU with 0 ms drag latency** (single `wgpu` codebase, no Alpine/ARM64 container binary issues). Back GPU-less local VMs or forced workspace mode with automatic `wgpu` software fallback (WARP / Lavapipe) and lowered interactive scale/FPS.
-
-### Open Questions
-None remaining for Phase 0; ready to start the spike.
+- Bundle native executables so local viewing works offline. Use the same packages for both registries.
+- Render in Rust and send frames to the webview. This avoids a separate WebGL renderer for each editor.
+- Watch exported models for changes. Users can regenerate them with CadQuery or build123d without running Python inside the extension.
+- Start sectioning with axis-aligned planes and an offset. Reserve the general plane representation for arbitrary orientations.
+- Keep the original code under MIT and include the [third-party notices](extension/THIRD_PARTY_NOTICES.md) with the extension.

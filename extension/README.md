@@ -1,36 +1,53 @@
+![PartScope logo](https://raw.githubusercontent.com/LayerDynamics/PartScope/main/extension/icon.png)
+
 # PartScope
 
-Click a CAD file or mesh in the VS Code Explorer to open a 3D view. PartScope renders local files offline.
+Open a CAD file, mesh or point cloud from the VS Code Explorer. PartScope opens a read-only 3D view in the editor and renders local files offline.
 
-## Controls
+## Move around the model
 
-Press **F** to fit the model in the window. Use **1** for an isometric view, **2** for front, **3** for right and **4** for top.
+| Action | Mouse or keyboard |
+| --- | --- |
+| Orbit | Drag with the left mouse button |
+| Pan | Hold **Shift** and drag, or drag with the middle or right button |
+| Zoom | Scroll |
+| Fit the model | **F** |
+| Isometric, front, right, top | **1**, **2**, **3**, **4** respectively |
 
-Use **Edges** to see the outline of each face or **X-Ray** to look inside a solid. Click **PNG** to save the current view.
+Use **Edges** to trace face boundaries or **X-Ray** to see through a solid. Click **PNG** to save a 1920 × 1080 snapshot.
 
-## Assemblies
+## Inspect an assembly
 
-Click **Tree** to see the parts in the model. **Hide** removes a part from view. **Iso** shows just that part. Use the slider to adjust opacity.
+Open **Tree** to see the parts. **Iso** beside a part isolates it. **Iso** on the main toolbar changes the camera to an isometric view.
 
-Expand **Properties** for approximate surface area. For closed solids, PartScope also reports volume and center of mass assuming uniform density.
+- Click **Hide** to move a part out of the way, or use its slider to make it transparent.
+- Expand **Properties** to see approximate surface area. For closed solids, PartScope also estimates volume and center of mass assuming uniform density.
+- Click **+ Add** to compare another model in the same scene. Click **×** beside an added file to remove it.
+- Click **Show All** to clear isolation, visibility and opacity changes.
 
-Click **+ Add** to load another file into the same scene. Click **×** beside an added file to remove it. **Show All** clears visibility and opacity changes.
+## Supported files
 
-## File formats
+| Format | Extensions |
+| --- | --- |
+| STEP, IGES and BREP | `.step`, `.stp`, `.iges`, `.igs`, `.brep`, `.brp` |
+| Meshes and point clouds | `.stl`, `.3mf`, `.obj`, `.ply` |
+| glTF | `.glb`, `.gltf` |
 
-- CAD files include STEP (.step, .stp), IGES (.iges, .igs) and BREP (.brep, .brp).
-- Meshes and point clouds include STL, 3MF, OBJ, PLY, GLB and glTF.
-
-For glTF, keep external buffers and images in the model folder or its subfolders. To edit a text file such as OBJ, use **Reopen Editor With… → Text Editor**.
+Keep external glTF buffers and images in the model folder or a subfolder. To edit a text file such as OBJ, choose **Reopen Editor With… → Text Editor**.
 
 ## Settings
 
-Search for `PartScope` in VS Code Settings. Set `partScope.units` to `mm` or `inch` for part properties. If a file opens sideways, change `partScope.upAxis` to `y` or `z`.
+Search for `PartScope` in VS Code Settings.
 
-For large models, try `draft` under `partScope.tessellation`. Lower `partScope.interactiveScale` to reduce rendering resolution while moving the camera.
+| Setting | When to change it |
+| --- | --- |
+| `partScope.units` | Display part properties in millimeters (`mm`) or inches (`inch`). |
+| `partScope.upAxis` | If a model opens sideways, switch between `y` and `z`. |
+| `partScope.tessellation` | Try `draft` to reduce detail on large CAD models. |
+| `partScope.interactiveScale` | Lower the resolution while moving the camera if rotation feels slow. |
 
-## Requirements
+## Platforms
 
-Use desktop VS Code on Apple silicon, Linux x64 or ARM64, or Windows x64 or ARM64. Windows ARM64 supports ASCII BREP only. The universal package requires a local executable configured through `partScope.sidecarPath`.
+Use desktop VS Code 1.90 or later on Apple silicon, Linux x64 or ARM64, or Windows x64 or ARM64. Windows ARM64 reads ASCII BREP only. The universal package requires a local `partscope-core` executable configured through `partScope.sidecarPath`.
 
-PartScope uses the MIT License. The package includes third-party licenses and relinking instructions in THIRD_PARTY_NOTICES.md.
+[Source code](https://github.com/LayerDynamics/PartScope) · [Report an issue](https://github.com/LayerDynamics/PartScope/issues) · [Third-party notices](https://github.com/LayerDynamics/PartScope/blob/main/extension/THIRD_PARTY_NOTICES.md)
